@@ -79,6 +79,10 @@ USER32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 USER32.GetWindowRect.restype = wintypes.BOOL
 USER32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
 USER32.SystemParametersInfoW.restype = wintypes.BOOL
+USER32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+USER32.SendMessageW.restype = ctypes.c_ssize_t
+USER32.SetClassLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+USER32.SetClassLongPtrW.restype = ctypes.c_ssize_t
 
 DWMAPI = ctypes.windll.dwmapi
 DWMAPI.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
@@ -161,6 +165,7 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
+WS_EX_TOPMOST = 0x00000008
 LWA_COLORKEY = 0x00000001
 WS_POPUP = 0x80000000
 CS_HREDRAW = 0x0002
@@ -186,6 +191,12 @@ SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+WM_SETICON = 0x0080
+ICON_SMALL = 0
+ICON_BIG = 1
+GCLP_HICON = -14
+GCLP_HICONSM = -34
 WM_NCHITTEST = 0x0084
 WM_MOUSEACTIVATE = 0x0021
 HTTRANSPARENT = -1
@@ -447,6 +458,25 @@ def _parse_geometry(text: str) -> tuple[int, int, int, int] | None:
     if match is None:
         return None
     return tuple(int(group) for group in match.groups())  # type: ignore[return-value]
+
+
+def _apply_window_icons(root: tk.Misc, icon_path: Path) -> None:
+    """Give the settings window crisp small and big icons on its real top-level window.
+
+    Tk only hands Windows one icon size, so the taskbar button and the Alt+Tab
+    entry can end up with a scaled 32 px bitmap. Loading 16 px and 48 px from the
+    multi-size .ico keeps the taskbar, title bar and Alt+Tab sharp.
+    """
+    try:
+        hwnd = _frame_hwnd(root)
+    except tk.TclError:
+        return
+    for size, kind, class_index in ((16, ICON_SMALL, GCLP_HICONSM), (48, ICON_BIG, GCLP_HICON)):
+        icon = USER32.LoadImageW(None, str(icon_path), IMAGE_ICON, size, size, LR_LOADFROMFILE)
+        if not icon:
+            continue
+        USER32.SendMessageW(hwnd, WM_SETICON, kind, icon)
+        USER32.SetClassLongPtrW(hwnd, class_index, icon)
 
 
 # ------------------------------------------------------------------ geometry
@@ -1088,6 +1118,8 @@ class App:
         self._setup_tray()
         self._write_python_path()
         self._ensure_shortcuts()
+        self.root.after(300, lambda: _apply_window_icons(self.root, self._tray_icon_path))
+        self.root.after(300, self._keep_settings_window_normal)
         self.root.after(500, self._keep_overlay_topmost)
         self.root.after(60, self._animate_ui)
 
@@ -1384,7 +1416,22 @@ class App:
         if self.enabled_var.get() and self.overlay.winfo_viewable():
             USER32.SetWindowPos(self.overlay.winfo_id(), HWND_TOPMOST, 0, 0, 0, 0,
                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        self._keep_settings_window_normal()
         self.root.after(1000, self._keep_overlay_topmost)
+
+    def _keep_settings_window_normal(self):
+        """Keep the settings window out of the always-on-top band.
+
+        Only the crosshair overlay belongs there: a management window that stays
+        on top blocks every other window until it is minimised by hand.
+        """
+        try:
+            frame = _frame_hwnd(self.root)
+        except tk.TclError:
+            return
+        if USER32.GetWindowLongPtrW(frame, GWL_EXSTYLE) & WS_EX_TOPMOST:
+            USER32.SetWindowPos(frame, HWND_NOTOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
     # ---------------------------------------------------------------- tray
     def _setup_tray(self):
@@ -1433,6 +1480,7 @@ class App:
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
+        self._keep_settings_window_normal()
 
     def hide_to_tray(self):
         self._save_settings()
