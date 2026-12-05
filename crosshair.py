@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import json
 import math
+import os
 import struct
 import subprocess
 import sys
@@ -133,6 +134,8 @@ USER32.FillRect.restype = ctypes.c_int
 SHELL32 = ctypes.windll.shell32
 SHELL32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 SHELL32.Shell_NotifyIconW.restype = wintypes.BOOL
+SHELL32.SHGetSpecialFolderPathW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int, wintypes.BOOL]
+SHELL32.SHGetSpecialFolderPathW.restype = wintypes.BOOL
 USER32.DestroyIcon.argtypes = [wintypes.HICON]
 USER32.DestroyIcon.restype = wintypes.BOOL
 USER32.SetProcessDPIAware.argtypes = []
@@ -180,11 +183,31 @@ HTTRANSPARENT = -1
 MA_NOACTIVATE = 3
 PS_SOLID = 0
 PS_NULL = 5
+CSIDL_PROGRAMS = 0x0002
+CSIDL_DESKTOP = 0x0010
 
 KEY_RGB = (1, 1, 1)
 KEY_HEX = "#010101"
 OVERLAY_SIZE = 400
 CONFIG_PATH = Path(__file__).with_name("crosshair_settings.json")
+
+# Pinning is done from PowerShell because wscript reads .vbs files as ANSI and
+# would mangle the Chinese verb names on a Chinese Windows install.
+_PIN_SCRIPT = (
+    "$ErrorActionPreference='SilentlyContinue';"
+    "$path=$env:CROSSHAIR_LNK;"
+    "if(-not $path){exit 1};"
+    "$shell=New-Object -ComObject Shell.Application;"
+    "$folder=$shell.Namespace([System.IO.Path]::GetDirectoryName($path));"
+    "if($folder -eq $null){exit 1};"
+    "$item=$folder.ParseName([System.IO.Path]::GetFileName($path));"
+    "if($item -eq $null){exit 1};"
+    "foreach($verb in $item.Verbs()){"
+    "$name=($verb.Name -replace '[&\\s]','');"
+    "if($name -match 'unpin|取消固定|从任务栏'){continue};"
+    "if($name -match 'pintotaskbar|固定到任务栏'){$verb.DoIt();exit 0}};"
+    "exit 2"
+)
 
 # ------------------------------------------------------------------ palette
 CREAM = "#FFF4DC"
@@ -343,6 +366,17 @@ def _virtual_monitors() -> list[tuple[int, int, int, int, str]]:
         height = USER32.GetSystemMetrics(1)
         monitors.append((0, 0, width, height, "显示器 1"))
     return monitors
+
+
+def _special_folder(csidl: int) -> Path | None:
+    """Return a shell special folder such as the desktop or the Start menu programs."""
+    buffer = ctypes.create_unicode_buffer(260)
+    try:
+        if SHELL32.SHGetSpecialFolderPathW(None, buffer, csidl, False):
+            return Path(buffer.value)
+    except (AttributeError, OSError):
+        pass
+    return None
 
 
 # ------------------------------------------------------------------ geometry
@@ -770,31 +804,103 @@ def _png_chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
 
-def _ensure_icon(path: Path) -> Path:
-    if path.exists():
-        return path
-    pixels = bytearray()
-    for y in range(32):
-        pixels.append(0)
-        for x in range(32):
-            distance = ((x - 15.5) ** 2 + (y - 15.5) ** 2) ** 0.5
-            if distance > 15:
-                pixels.extend((10, 15, 21, 0))
-            elif abs(x - 15.5) <= 1.5 or abs(y - 15.5) <= 1.5:
-                pixels.extend((255, 46, 147, 255))
-            else:
-                pixels.extend((10, 15, 21, 255))
+ICON_SIZES = (16, 32, 48, 64, 128, 256)
+
+
+def _inside_round_tile(dx: float, dy: float, half: float, radius: float) -> bool:
+    if dx > half or dy > half:
+        return False
+    if dx > half - radius and dy > half - radius:
+        return (dx - (half - radius)) ** 2 + (dy - (half - radius)) ** 2 <= radius * radius
+    return True
+
+
+def _icon_sample(x: float, y: float, size: int) -> tuple[int, int, int, int]:
+    """Return the RGBA colour of one icon pixel: cream tile, ink border, pink cross."""
+    half = (size - 1) / 2.0
+    radius = max(1.5, size * 0.22)
+    border = max(1.0, size * 0.07)
+    arm = size * 0.30
+    gap = size * 0.10
+    thick = max(1.0, size * 0.12)
+    dx, dy = abs(x - half), abs(y - half)
+    if not _inside_round_tile(dx, dy, half, radius):
+        return (0, 0, 0, 0)
+    if not _inside_round_tile(dx, dy, half - border, max(0.5, radius - border)):
+        return _hex_to_rgb(INK) + (255,)
+    if (dy <= thick / 2 and gap <= dx <= arm) or (dx <= thick / 2 and gap <= dy <= arm):
+        return _hex_to_rgb(PINK) + (255,)
+    if dx <= thick / 2 and dy <= thick / 2:
+        return _hex_to_rgb(PINK) + (255,)
+    return _hex_to_rgb(CREAM) + (255,)
+
+
+def _icon_rgba(size: int) -> bytes:
+    """Return size*size RGBA bytes, supersampled 2x for the smaller sizes."""
+    scale = 2 if size <= 128 else 1
+    fine = size * scale
+    samples = [[_icon_sample(x, y, fine) for x in range(fine)] for y in range(fine)]
+    if scale == 1:
+        return b"".join(bytes(pixel) for row in samples for pixel in row)
+    out = bytearray()
+    for y in range(size):
+        for x in range(size):
+            block = [samples[y * 2 + j][x * 2 + i] for j in (0, 1) for i in (0, 1)]
+            alpha = sum(pixel[3] for pixel in block)
+            if alpha == 0:
+                out.extend((0, 0, 0, 0))
+                continue
+            for channel in range(3):
+                out.append(round(sum(pixel[channel] * pixel[3] for pixel in block) / alpha))
+            out.append(round(alpha / 4))
+    return bytes(out)
+
+
+def _icon_png(size: int) -> bytes:
+    rgba = _icon_rgba(size)
+    raw = bytearray()
+    stride = size * 4
+    for y in range(size):
+        raw.append(0)
+        raw.extend(rgba[y * stride:(y + 1) * stride])
     png = b"\x89PNG\r\n\x1a\n"
-    png += _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 6, 0, 0, 0))
-    png += _png_chunk(b"IDAT", zlib.compress(bytes(pixels), 9))
+    png += _png_chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+    png += _png_chunk(b"IDAT", zlib.compress(bytes(raw), 9))
     png += _png_chunk(b"IEND", b"")
-    ico = struct.pack("<HHH", 0, 1, 1)
-    ico += struct.pack("<BBBBHHII", 32, 32, 0, 0, 1, 32, len(png), 22)
+    return png
+
+
+def _write_icon(path: Path) -> None:
+    """Write a multi-size .ico so the taskbar, Start menu and tray all show it."""
+    images = [_icon_png(size) for size in ICON_SIZES]
+    header = struct.pack("<HHH", 0, 1, len(images))
+    offset = 6 + 16 * len(images)
+    directory = bytearray()
+    body = bytearray()
+    for size, png in zip(ICON_SIZES, images):
+        directory += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(png), offset)
+        body += png
+        offset += len(png)
+    path.write_bytes(bytes(header) + bytes(directory) + bytes(body))
+
+
+def _ensure_icon(path: Path) -> Path:
+    """Return the icon path, regenerating the file when it is missing or outdated."""
     try:
-        path.write_bytes(ico + png)
+        if path.exists():
+            head = path.read_bytes()[:6]
+            if len(head) == 6:
+                _, kind, count = struct.unpack("<HHH", head)
+                if kind == 1 and count == len(ICON_SIZES):
+                    return path
+    except OSError:
+        pass
+    try:
+        _write_icon(path)
     except OSError:
         pass
     return path
+
 
 
 # ------------------------------------------------------------------ widgets
@@ -893,6 +999,11 @@ class App:
         self.root = tk.Tk()
         self.root.title("FPS 外置准星 // 奶油电玩实验室")
         self.root.configure(bg=CREAM_DEEP)
+        self._tray_icon_path = _ensure_icon(Path(__file__).with_name("crosshair.ico"))
+        try:
+            self.root.iconbitmap(str(self._tray_icon_path))
+        except tk.TclError:
+            pass
         self.monitors = _virtual_monitors()
         self.settings = self._load_settings()
         self._applying_shape = False
@@ -1206,7 +1317,6 @@ class App:
 
     # ---------------------------------------------------------------- tray
     def _setup_tray(self):
-        self._tray_icon_path = _ensure_icon(Path(__file__).with_name("crosshair.ico"))
         self._tray_hicon = USER32.LoadImageW(
             None, str(self._tray_icon_path), IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_DEFAULTSIZE
         )
@@ -1265,18 +1375,81 @@ class App:
             self._tray_hicon = None
 
     def _ensure_shortcuts(self):
+        """Create the desktop and Start menu shortcuts, then try to pin to the taskbar."""
         helper = Path(__file__).with_name("create_shortcuts.vbs")
-        launcher = Path(__file__).with_name("run_crosshair.vbs")
-        if not helper.exists() or not launcher.exists():
-            return
+        if not helper.exists():
+            self._status("缺少 create_shortcuts.vbs，无法创建快捷方式")
+            return False
         try:
-            subprocess.Popen(
-                ["wscript.exe", str(helper), str(launcher), str(self._tray_icon_path)],
+            subprocess.run(
+                ["wscript.exe", str(helper), str(self._pythonw_path()),
+                 str(self._launch_script()), str(self._tray_icon_path)],
                 creationflags=0x08000000,
-                close_fds=True,
+                capture_output=True,
+                timeout=20,
             )
-        except OSError:
-            pass
+        except (OSError, subprocess.SubprocessError):
+            self._status("创建快捷方式失败")
+            return False
+        links = self._shortcut_links()
+        if not any(link.exists() for link in links):
+            self._status("快捷方式未生成，请确认 pythonw.exe 路径可用")
+            return False
+        self._status("已创建桌面与开始菜单快捷方式，正在尝试固定到任务栏…")
+        self.root.after(600, self._pin_links)
+        return True
+
+    def _pin_links(self):
+        for link in self._shortcut_links():
+            if self._pin_to_taskbar(link):
+                self._status("已创建快捷方式并固定到任务栏")
+                return
+        self._status("已创建桌面与开始菜单快捷方式；自动固定未成功，"
+                     "请在开始菜单右键 FPS Crosshair → 固定到任务栏")
+
+    @staticmethod
+    def _shortcut_links() -> list[Path]:
+        desktop = _special_folder(CSIDL_DESKTOP)
+        if desktop is None:
+            desktop = Path(os.environ.get("USERPROFILE", "")) / "Desktop"
+        programs = _special_folder(CSIDL_PROGRAMS)
+        if programs is None:
+            programs = (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows"
+                        / "Start Menu" / "Programs")
+        return [programs / "FPS Crosshair.lnk", desktop / "FPS Crosshair.lnk"]
+
+    @staticmethod
+    def _pin_to_taskbar(link: Path) -> bool:
+        if not link.exists():
+            return False
+        environment = dict(os.environ)
+        environment["CROSSHAIR_LNK"] = str(link)
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PIN_SCRIPT],
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=25,
+                creationflags=0x08000000,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return result.returncode == 0
+
+    @staticmethod
+    def _pythonw_path() -> Path:
+        current = Path(sys.executable)
+        if current.name.lower() == "pythonw.exe":
+            return current
+        candidate = current.with_name("pythonw.exe")
+        return candidate if candidate.exists() else current
+
+    @staticmethod
+    def _launch_script() -> Path:
+        launcher = Path(__file__).with_name("crosshair.pyw")
+        return launcher if launcher.exists() else Path(__file__)
+
 
     def _exit_app(self):
         self._save_settings()
@@ -1349,6 +1522,8 @@ class App:
         footer.pack(fill="x", pady=(16, 0))
         comic_button(footer, "恢复默认", self._reset, bg=CREAM).pack(side="left")
         comic_button(footer, "隐藏到托盘", self.hide_to_tray, bg=CREAM).pack(side="left", padx=8)
+        comic_button(footer, "快捷方式 / 固定到任务栏", self._ensure_shortcuts,
+                     bg=CYAN).pack(side="left", padx=8)
         comic_button(footer, "退出程序", self._exit_app, bg=PINK, fg=WHITE).pack(side="left")
         self.status_label = tk.Label(footer, text="就绪", bg=CREAM_DEEP, fg=INK,
                                      font=(FONT_CJK, 9, "bold"), anchor="e")
