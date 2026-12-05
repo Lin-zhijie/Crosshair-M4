@@ -16,6 +16,7 @@ import re
 import struct
 import subprocess
 import sys
+import threading
 import tkinter as tk
 import zlib
 from ctypes import wintypes
@@ -153,6 +154,13 @@ SHELL32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
 SHELL32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
 SHELL32.SHChangeNotify.argtypes = [wintypes.LONG, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p]
 SHELL32.SHChangeNotify.restype = None
+KERNEL32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                 wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+KERNEL32.CreateFileW.restype = wintypes.HANDLE
+KERNEL32.ReadDirectoryChangesW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL,
+                                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+                                          ctypes.c_void_p]
+KERNEL32.ReadDirectoryChangesW.restype = wintypes.BOOL
 USER32.DestroyIcon.argtypes = [wintypes.HICON]
 USER32.DestroyIcon.restype = wintypes.BOOL
 USER32.SetProcessDPIAware.argtypes = []
@@ -227,6 +235,16 @@ SHCNE_ASSOCCHANGED = 0x08000000
 SHCNF_IDLIST = 0x0000
 SHCNF_PATHW = 0x0005
 SHCNF_FLUSH = 0x1000
+
+FILE_LIST_DIRECTORY = 0x0001
+FILE_SHARE_READ = 0x00000001
+FILE_SHARE_WRITE = 0x00000002
+FILE_SHARE_DELETE = 0x00000004
+OPEN_EXISTING = 3
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+FILE_NOTIFY_CHANGE_FILE_NAME = 0x00000001
+FILE_NOTIFY_CHANGE_SIZE = 0x00000008
+FILE_NOTIFY_CHANGE_LAST_WRITE = 0x00000010
 
 try:
     SHELL32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
@@ -518,6 +536,28 @@ def _pinned_folder() -> Path:
             / "Quick Launch" / "User Pinned" / "TaskBar")
 
 
+def _own_shortcut_links() -> list[Path]:
+    desktop = _special_folder(CSIDL_DESKTOP)
+    if desktop is None:
+        desktop = Path(os.environ.get("USERPROFILE", "")) / "Desktop"
+    programs = _special_folder(CSIDL_PROGRAMS)
+    if programs is None:
+        programs = (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows"
+                    / "Start Menu" / "Programs")
+    return [programs / "Crosshair-M4.lnk", desktop / "Crosshair-M4.lnk"]
+
+
+def _shortcut_info(link: Path) -> dict | None:
+    output = _run_shortcut_tool("info", str(link))
+    if output is None:
+        return None
+    lines = output.splitlines()
+    while len(lines) < 5:
+        lines.append("")
+    return {"target": lines[0], "arguments": lines[1], "workdir": lines[2],
+            "icon": lines[3], "app_id": lines[4]}
+
+
 def _notify_shell_change(path: Path) -> None:
     """Ask the shell to re-read a shortcut so the taskbar picks up the new icon."""
     try:
@@ -527,6 +567,82 @@ def _notify_shell_change(path: Path) -> None:
         SHELL32.SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None)
     except (AttributeError, OSError):
         pass
+
+
+def _repair_pinned_shortcuts(launcher: Path, arguments: str, working_dir: Path, icon: Path) -> bool:
+    """Point a pinned shortcut back at the launcher and give it our icon.
+
+    Pinning a running window makes Windows write a shortcut to the interpreter
+    (pythonw.exe) with no icon at all, which is why the pinned button then
+    shows the Python icon. Such a shortcut is repointed at Crosshair-M4.exe,
+    given crosshair.ico and tagged with our AppUserModelID; our own shortcuts
+    get the same tag so a pinned button and the running window stay one button.
+    Only files and the shell are touched, so this is safe on a worker thread.
+    """
+    if not SHORTCUT_TOOL.exists():
+        return False
+    changed = False
+    for link in _own_shortcut_links():
+        info = _shortcut_info(link) if link.exists() else None
+        if info is not None and info["app_id"] != APP_USER_MODEL_ID:
+            changed = _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID) is not None or changed
+
+    try:
+        links = sorted(_pinned_folder().glob("*.lnk"))
+    except OSError:
+        return changed
+    interpreters = {"pythonw.exe", "python.exe"}
+    for link in links:
+        info = _shortcut_info(link)
+        if info is None:
+            continue
+        if link.name.lower() == "crosshair-m4.lnk":
+            if info["app_id"] != APP_USER_MODEL_ID:
+                changed = _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID) is not None or changed
+            continue
+        if Path(info["target"]).name.lower() not in interpreters:
+            continue
+        if info["app_id"] not in ("", APP_USER_MODEL_ID):
+            continue
+        text = f'{info["arguments"]} {info["workdir"]} {info["icon"]}'.lower()
+        if "idlelib" in text or "idle" in link.name.lower():
+            continue
+        arguments_text = info["arguments"].strip().lower()
+        if arguments_text and "crosshair" not in arguments_text:
+            continue
+        if _run_shortcut_tool("retarget", str(link), str(launcher), arguments or "",
+                              str(working_dir), str(icon)) is None:
+            continue
+        _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID)
+        _notify_shell_change(link)
+        changed = True
+    return changed
+
+
+def _watch_pinned_folder(on_change) -> None:
+    """Call on_change whenever the pinned taskbar folder is modified.
+
+    ReadDirectoryChangesW blocks in the kernel, so this costs nothing while
+    nothing happens and reacts as soon as Windows writes a new pinned entry.
+    """
+    folder = _pinned_folder()
+    handle = KERNEL32.CreateFileW(str(folder), FILE_LIST_DIRECTORY,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        return
+    buffer = ctypes.create_string_buffer(64 * 1024)
+    mask = (FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE
+            | FILE_NOTIFY_CHANGE_LAST_WRITE)
+    while True:
+        returned = wintypes.DWORD(0)
+        if not KERNEL32.ReadDirectoryChangesW(handle, buffer, len(buffer), False, mask,
+                                              ctypes.byref(returned), None, None):
+            return
+        try:
+            on_change()
+        except Exception:  # noqa: BLE001 - one bad link must not stop the watcher
+            continue
 
 
 # ------------------------------------------------------------------ geometry
@@ -1161,7 +1277,6 @@ class App:
         self._preview_scale = 2.0
         self._selected_preset = self.settings.get("preset")
         self._selected_custom = None
-        self._pinned_fingerprint = None
         self._stage_bg = _hex_to_rgb(STAGE_SCENE)
         self.overlay = NativeOverlay(self.settings, self.monitors)
         self._build_ui()
@@ -1169,7 +1284,7 @@ class App:
         self._setup_tray()
         self._write_python_path()
         self._ensure_shortcuts()
-        self._fix_taskbar_shortcuts(force=True)
+        self._start_shortcut_watcher()
         self.root.after(300, lambda: _apply_window_icons(self.root, self._tray_icon_path))
         self.root.after(300, self._keep_settings_window_normal)
         self.root.after(500, self._keep_overlay_topmost)
@@ -1532,7 +1647,6 @@ class App:
         self.root.lift()
         self.root.focus_force()
         self._keep_settings_window_normal()
-        self._fix_taskbar_shortcuts()
 
     def hide_to_tray(self):
         self._save_settings()
@@ -1581,78 +1695,32 @@ class App:
 
     @staticmethod
     def _shortcut_links() -> list[Path]:
-        desktop = _special_folder(CSIDL_DESKTOP)
-        if desktop is None:
-            desktop = Path(os.environ.get("USERPROFILE", "")) / "Desktop"
-        programs = _special_folder(CSIDL_PROGRAMS)
-        if programs is None:
-            programs = (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows"
-                        / "Start Menu" / "Programs")
-        return [programs / "Crosshair-M4.lnk", desktop / "Crosshair-M4.lnk"]
+        return _own_shortcut_links()
 
-    def _shortcut_info(self, link: Path) -> dict | None:
-        output = _run_shortcut_tool("info", str(link))
-        if output is None:
-            return None
-        lines = output.splitlines()
-        while len(lines) < 5:
-            lines.append("")
-        return {"target": lines[0], "arguments": lines[1], "workdir": lines[2],
-                "icon": lines[3], "app_id": lines[4]}
+    def _start_shortcut_watcher(self) -> None:
+        """Repair pinned shortcuts on a worker thread, now and whenever they change.
 
-    def _fix_taskbar_shortcuts(self, force: bool = False) -> None:
-        """Keep the pinned taskbar entry on the launcher and give it our icon.
-
-        Pinning a running window makes Windows write a shortcut to the
-        interpreter (pythonw.exe) with no icon at all, which is why the pinned
-        button then shows the Python icon. Such a shortcut is repointed at
-        Crosshair-M4.exe, given crosshair.ico and tagged with our
-        AppUserModelID; our own shortcuts get the same tag so a pinned button
-        and the running window stay one button.
+        Pinning a window writes a new shortcut into the pinned folder, so the
+        repair has to react to the folder instead of waiting for the next
+        launch. Keeping it off the UI thread also means the settings window
+        never waits for the helper process.
         """
-        if not SHORTCUT_TOOL.exists():
-            return
-        folder = _pinned_folder()
-        try:
-            links = sorted(folder.glob("*.lnk"))
-            fingerprint = tuple((link.name, link.stat().st_mtime_ns, link.stat().st_size)
-                                for link in links)
-        except OSError:
-            return
-        if not force and fingerprint == self._pinned_fingerprint:
-            return
-        self._pinned_fingerprint = fingerprint
-
-        for link in self._shortcut_links():
-            if link.exists():
-                _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID)
-
         launcher, arguments, working_dir = self._launcher_target()
-        icon = str(self._tray_icon_path)
-        interpreters = {"pythonw.exe", "python.exe"}
-        for link in links:
-            if link.name.lower() == "crosshair-m4.lnk":
-                _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID)
-                continue
-            info = self._shortcut_info(link)
-            if info is None:
-                continue
-            if Path(info["target"]).name.lower() not in interpreters:
-                continue
-            if info["app_id"] not in ("", APP_USER_MODEL_ID):
-                continue
-            text = f'{info["arguments"]} {info["workdir"]} {info["icon"]}'.lower()
-            if "idlelib" in text or "idle" in link.name.lower():
-                continue
-            arguments_text = info["arguments"].strip().lower()
-            if arguments_text and "crosshair" not in arguments_text:
-                continue
-            if _run_shortcut_tool("retarget", str(link), str(launcher), arguments or "",
-                                  str(working_dir), icon) is None:
-                continue
-            _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID)
-            _notify_shell_change(link)
-            self._status("已修正任务栏固定项的图标")
+        icon = self._tray_icon_path
+        lock = threading.Lock()
+
+        def repair() -> None:
+            with lock:
+                _repair_pinned_shortcuts(launcher, arguments, working_dir, icon)
+
+        def worker() -> None:
+            try:
+                repair()
+            except Exception:  # noqa: BLE001 - the watcher must survive a bad link
+                pass
+            _watch_pinned_folder(repair)
+
+        threading.Thread(target=worker, name="crosshair-shortcuts", daemon=True).start()
 
     @staticmethod
     def _pin_to_taskbar(link: Path) -> bool:
@@ -1770,7 +1838,6 @@ class App:
         root = self.root
         root.resizable(True, True)
         root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
-        root.bind("<FocusIn>", lambda _event: self._fix_taskbar_shortcuts())
         # Provisional geometry so the window does not flash at a random size;
         # _place_default_window measures the real frame and corrects it.
         work_left, work_top, work_right, work_bottom = _work_area()
