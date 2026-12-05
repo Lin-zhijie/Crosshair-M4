@@ -1016,6 +1016,7 @@ class App:
         self._build_ui()
         self._apply_visibility()
         self._setup_tray()
+        self._write_python_path()
         self._ensure_shortcuts()
         self.root.after(500, self._keep_overlay_topmost)
         self.root.after(60, self._animate_ui)
@@ -1380,10 +1381,11 @@ class App:
         if not helper.exists():
             self._status("缺少 create_shortcuts.vbs，无法创建快捷方式")
             return False
+        target, arguments, working_dir = self._launcher_target()
         try:
             subprocess.run(
-                ["wscript.exe", str(helper), str(self._pythonw_path()),
-                 str(self._launch_script()), str(self._tray_icon_path)],
+                ["wscript.exe", str(helper), str(target), arguments or "-",
+                 str(working_dir), str(self._tray_icon_path)],
                 creationflags=0x08000000,
                 capture_output=True,
                 timeout=20,
@@ -1449,6 +1451,25 @@ class App:
     def _launch_script() -> Path:
         launcher = Path(__file__).with_name("crosshair.pyw")
         return launcher if launcher.exists() else Path(__file__)
+
+    def _launcher_target(self) -> tuple[Path, str, Path]:
+        """Return (target, arguments, working directory) used by the shortcuts."""
+        base = Path(__file__).resolve().parent
+        launcher = base / "FPS Crosshair.exe"
+        if launcher.exists():
+            return launcher, "", base
+        return self._pythonw_path(), '"' + str(self._launch_script()) + '"', base
+
+    def _write_python_path(self):
+        """Record the interpreter so the launcher works even without PATH."""
+        record = Path(__file__).with_name("pythonw.path")
+        value = str(self._pythonw_path())
+        try:
+            if record.exists() and record.read_text(encoding="utf-8").strip() == value:
+                return
+            record.write_text(value, encoding="utf-8")
+        except OSError:
+            pass
 
 
     def _exit_app(self):

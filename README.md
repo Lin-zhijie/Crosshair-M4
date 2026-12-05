@@ -4,20 +4,21 @@
 
 ## 运行
 
-安装 Python 3.10 或更高版本后，双击 `run_crosshair.vbs`，不会弹出控制台窗口。也可以双击 `crosshair.pyw`，或在此目录运行：
+安装 Python 3.10 或更高版本后，双击 `FPS Crosshair.exe` 即可启动，不会弹出控制台窗口。这个启动器内嵌程序图标，负责找到 pythonw.exe 并拉起 `crosshair.pyw`；找不到 Python 或程序文件时会弹出中文提示。
+
+也可以直接双击 `crosshair.pyw`，或在此目录运行：
 
 ```powershell
 python .\crosshair.py
 ```
-
-`run_crosshair.bat` 仍然保留为兼容入口，它只负责调用无控制台的 VBS 启动器。
 
 设置窗口可以自由调整大小，内容区域支持滚动；默认尺寸会按当前屏幕的可视高度收缩，保证整窗落在可视范围内。点击右上角关闭或底部的“隐藏到托盘”会保存设置并隐藏到系统托盘。托盘图标右键可以重新打开设置、切换准星显示或退出程序。
 
 ## 图标与快捷方式
 
 - 图标：crosshair.ico 内含 16 / 32 / 48 / 64 / 128 / 256 六个尺寸（奶油底、墨线边框、粉色十字）。窗口标题栏、任务栏按钮、系统托盘图标和快捷方式全部引用这同一个文件，因此四处外观一致；文件缺失或版本过旧时会在启动时自动重新生成。
-- 快捷方式：程序启动时会创建两个正式入口——桌面 FPS Crosshair.lnk 和开始菜单 FPS Crosshair.lnk，目标直接是 pythonw.exe 加 crosshair.pyw，图标指向 crosshair.ico；同时会刷新 Windows 10 的任务栏固定目录。
+- 启动器：`FPS Crosshair.exe` 是正式的点击入口（WinExe，无控制台窗口），图标内嵌自 crosshair.ico；源码在 `tools\launcher.cs`，可用 `tools\build_launcher.bat` 调用 Windows 自带的 C# 编译器重新生成。程序首次运行会把解释器路径写进 `pythonw.path`，启动器优先读取它，其次扫描 PATH，最后回退到常见安装目录。
+- 快捷方式：程序启动时会创建桌面 FPS Crosshair.lnk 与开始菜单 FPS Crosshair.lnk，目标就是这个 exe，图标指向 crosshair.ico；同时会刷新 Windows 10 的任务栏固定目录。若 exe 被删除，快捷方式会回退为 pythonw.exe 加 crosshair.pyw。
 - 固定到任务栏：界面底部有“快捷方式 / 固定到任务栏”按钮，可随时重建快捷方式并尝试固定。Windows 11 的 shell 不再对快捷方式暴露“固定到任务栏”动词（实测同一目录下的第三方快捷方式同样没有），因此自动固定会失败，需要在开始菜单中找到 FPS Crosshair，右键选择“固定到任务栏”。
 - 更换图标后需要完全退出仍在运行的旧实例（托盘右键 → 退出程序）再重新启动，否则旧实例会继续显示它启动时加载的旧图标。
 

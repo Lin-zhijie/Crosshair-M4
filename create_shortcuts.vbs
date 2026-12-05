@@ -1,46 +1,47 @@
 Option Explicit
 
-' Creates the real launcher shortcuts for the crosshair.
-' Usage: wscript create_shortcuts.vbs <pythonw.exe> <crosshair.pyw> <crosshair.ico>
+' Creates the launcher shortcuts for the crosshair.
+' Usage: wscript create_shortcuts.vbs <target> <arguments|-> <workingDir> <icon>
 ' The file is intentionally ASCII only: wscript reads .vbs as ANSI, so any
 ' non-ASCII literal would be mangled on a Chinese Windows install.
 
-Dim shell, shellApp, fso, pythonw, scriptPath, iconPath
+Dim shell, shellApp, fso, target, arguments, workingDir, iconPath
 Dim desktopDir, desktopLink, programsDir, programsLink, taskbarDir, taskbarLink
 Set shell = CreateObject("WScript.Shell")
 Set shellApp = CreateObject("Shell.Application")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
-If WScript.Arguments.Count < 3 Then WScript.Quit 0
-pythonw = WScript.Arguments(0)
-scriptPath = WScript.Arguments(1)
-iconPath = WScript.Arguments(2)
+If WScript.Arguments.Count < 4 Then WScript.Quit 0
+target = WScript.Arguments(0)
+arguments = WScript.Arguments(1)
+workingDir = WScript.Arguments(2)
+iconPath = WScript.Arguments(3)
 
-If Not fso.FileExists(pythonw) Then WScript.Quit 0
-If Not fso.FileExists(scriptPath) Then WScript.Quit 0
+If arguments = "-" Then arguments = ""
+If Not fso.FileExists(target) Then WScript.Quit 0
 
 desktopDir = shellApp.Namespace(&H10).Self.Path
 desktopLink = desktopDir & "\FPS Crosshair.lnk"
-CreateLink desktopLink, pythonw, scriptPath, iconPath
+CreateLink desktopLink, target, arguments, workingDir, iconPath
 
 programsDir = shellApp.Namespace(&H02).Self.Path
 If Not fso.FolderExists(programsDir) Then EnsureFolder programsDir
 programsLink = programsDir & "\FPS Crosshair.lnk"
-CreateLink programsLink, pythonw, scriptPath, iconPath
+CreateLink programsLink, target, arguments, workingDir, iconPath
 
 ' Windows 10 still reads this folder; Windows 11 needs the pin verb, which the
 ' Python side performs through PowerShell.
 taskbarDir = shell.ExpandEnvironmentStrings("%APPDATA%") & "\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
 If Not fso.FolderExists(taskbarDir) Then EnsureFolder taskbarDir
 taskbarLink = taskbarDir & "\FPS Crosshair.lnk"
-CreateLink taskbarLink, pythonw, scriptPath, iconPath
+CreateLink taskbarLink, target, arguments, workingDir, iconPath
 
-Sub CreateLink(linkPath, targetPath, arguments, iconFile)
+Sub CreateLink(linkPath, targetPath, argumentText, workDir, iconFile)
     Dim link
     Set link = shell.CreateShortcut(linkPath)
     link.TargetPath = targetPath
-    link.Arguments = """" & arguments & """"
-    link.WorkingDirectory = fso.GetParentFolderName(arguments)
+    link.Arguments = argumentText
+    link.WorkingDirectory = workDir
     link.IconLocation = iconFile & ",0"
     link.Description = "FPS Crosshair"
     link.Save
