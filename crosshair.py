@@ -149,6 +149,8 @@ SHELL32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICOND
 SHELL32.Shell_NotifyIconW.restype = wintypes.BOOL
 SHELL32.SHGetSpecialFolderPathW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int, wintypes.BOOL]
 SHELL32.SHGetSpecialFolderPathW.restype = wintypes.BOOL
+SHELL32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
+SHELL32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
 USER32.DestroyIcon.argtypes = [wintypes.HICON]
 USER32.DestroyIcon.restype = wintypes.BOOL
 USER32.SetProcessDPIAware.argtypes = []
@@ -210,6 +212,17 @@ KEY_RGB = (1, 1, 1)
 KEY_HEX = "#010101"
 OVERLAY_SIZE = 400
 CONFIG_PATH = Path(__file__).with_name("crosshair_settings.json")
+
+# Without an explicit AppUserModelID Windows matches the pythonw.exe process
+# against whichever Start menu shortcut points at the same interpreter - on a
+# Python install that is IDLE - and the taskbar button then shows IDLE's name
+# and icon instead of this program's.
+APP_USER_MODEL_ID = "LinZhijie.Crosshair-M4"
+
+try:
+    SHELL32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+except (AttributeError, OSError):
+    pass
 
 # Default settings window: the visible frame (title bar and border included) is
 # exactly 16:9 and is centred in the desktop work area.
@@ -1416,7 +1429,6 @@ class App:
         if self.enabled_var.get() and self.overlay.winfo_viewable():
             USER32.SetWindowPos(self.overlay.winfo_id(), HWND_TOPMOST, 0, 0, 0, 0,
                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
-        self._keep_settings_window_normal()
         self.root.after(1000, self._keep_overlay_topmost)
 
     def _keep_settings_window_normal(self):
