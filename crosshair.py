@@ -12,6 +12,7 @@ import ctypes
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -74,6 +75,14 @@ USER32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
 USER32.LoadIconW.restype = wintypes.HICON
 USER32.ValidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
 USER32.ValidateRect.restype = wintypes.BOOL
+USER32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+USER32.GetWindowRect.restype = wintypes.BOOL
+USER32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+USER32.SystemParametersInfoW.restype = wintypes.BOOL
+
+DWMAPI = ctypes.windll.dwmapi
+DWMAPI.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+DWMAPI.DwmGetWindowAttribute.restype = ctypes.c_long
 
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
@@ -190,6 +199,15 @@ KEY_RGB = (1, 1, 1)
 KEY_HEX = "#010101"
 OVERLAY_SIZE = 400
 CONFIG_PATH = Path(__file__).with_name("crosshair_settings.json")
+
+# Default settings window: the visible frame (title bar and border included) is
+# exactly 16:9 and is centred in the desktop work area.
+SPI_GETWORKAREA = 0x0030
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+WINDOW_ASPECT = (16, 9)
+WINDOW_MAX_WIDTH = 1600
+WINDOW_MIN_WIDTH = 960
+WINDOW_MARGIN = 24
 
 # Pinning is done from PowerShell because wscript reads .vbs files as ANSI and
 # would mangle the Chinese verb names on a Chinese Windows install.
@@ -377,6 +395,58 @@ def _special_folder(csidl: int) -> Path | None:
     except (AttributeError, OSError):
         pass
     return None
+
+
+def _work_area() -> tuple[int, int, int, int]:
+    """Return the primary monitor work area as (left, top, right, bottom).
+
+    The work area is the desktop without the taskbar, so a window centred in
+    it is centred in what the user can actually see.
+    """
+    rect = wintypes.RECT()
+    if USER32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+        return rect.left, rect.top, rect.right, rect.bottom
+    return 0, 0, USER32.GetSystemMetrics(0), USER32.GetSystemMetrics(1)
+
+
+def _frame_hwnd(root: tk.Misc) -> int:
+    """Return the HWND of the window manager frame that owns a Tk toplevel."""
+    try:
+        raw = root.wm_frame()
+        if raw:
+            return int(raw, 16)
+    except (tk.TclError, ValueError):
+        pass
+    return int(root.winfo_id())
+
+
+def _visible_bounds(hwnd: int) -> tuple[int, int, int, int] | None:
+    """Return the rectangle a window actually occupies on screen.
+
+    GetWindowRect includes the invisible resize border Windows 10/11 draws
+    around every window, so the DWM extended frame bounds are preferred.
+    """
+    rect = wintypes.RECT()
+    try:
+        if DWMAPI.DwmGetWindowAttribute(wintypes.HWND(hwnd), DWMWA_EXTENDED_FRAME_BOUNDS,
+                                        ctypes.byref(rect), ctypes.sizeof(rect)) == 0:
+            return rect.left, rect.top, rect.right, rect.bottom
+    except (AttributeError, OSError):
+        pass
+    if USER32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+        return rect.left, rect.top, rect.right, rect.bottom
+    return None
+
+
+_GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
+
+
+def _parse_geometry(text: str) -> tuple[int, int, int, int] | None:
+    """Split a Tk geometry string such as '1600x900+160+66' into (w, h, x, y)."""
+    match = _GEOMETRY_RE.match(text.strip())
+    if match is None:
+        return None
+    return tuple(int(group) for group in match.groups())  # type: ignore[return-value]
 
 
 # ------------------------------------------------------------------ geometry
@@ -1482,20 +1552,76 @@ class App:
         self._exit_app()
 
     # ----------------------------------------------------------------- UI
+    def _place_default_window(self, attempt: int = 0) -> None:
+        """Give the settings window a 16:9 frame centred in the desktop work area.
+
+        Tk reports the client area only, and Windows moves a freshly created
+        window on its own, so the frame is measured after the window is mapped
+        and the geometry is corrected from the real on-screen rectangle.
+        """
+        root = self.root
+        try:
+            root.update_idletasks()
+            bounds = _visible_bounds(_frame_hwnd(root))
+            parsed = _parse_geometry(root.geometry())
+        except tk.TclError:
+            return
+        if bounds is None or parsed is None:
+            return
+
+        client_width, client_height, pos_x, pos_y = parsed
+        frame_width = bounds[2] - bounds[0]
+        frame_height = bounds[3] - bounds[1]
+        border_width = frame_width - client_width
+        border_height = frame_height - client_height
+
+        work_left, work_top, work_right, work_bottom = _work_area()
+        work_width = work_right - work_left
+        work_height = work_bottom - work_top
+        max_frame_width = max(320, min(WINDOW_MAX_WIDTH, work_width - 2 * WINDOW_MARGIN))
+        max_frame_height = max(180, work_height - 2 * WINDOW_MARGIN)
+        target_width = min(max_frame_width,
+                           int(max_frame_height * WINDOW_ASPECT[0] / WINDOW_ASPECT[1]))
+        target_width = max(target_width, min(WINDOW_MIN_WIDTH, max_frame_width))
+        target_height = int(round(target_width * WINDOW_ASPECT[1] / WINDOW_ASPECT[0]))
+        new_client_width = max(1, target_width - border_width)
+        new_client_height = max(1, target_height - border_height)
+
+        target_left = work_left + (work_width - target_width) // 2
+        target_top = work_top + (work_height - target_height) // 2
+        new_x = pos_x + (target_left - bounds[0])
+        new_y = pos_y + (target_top - bounds[1])
+
+        changed = (new_client_width, new_client_height, new_x, new_y) != parsed
+        if not changed and attempt >= 1:
+            return
+        if changed:
+            root.minsize(min(960, new_client_width), min(540, new_client_height))
+            root.geometry(f"{new_client_width}x{new_client_height}{new_x:+d}{new_y:+d}")
+        # Bounded: a couple of verification passes, then the user owns the window.
+        if attempt < 3:
+            root.after(200, lambda: self._place_default_window(attempt + 1))
+
     def _build_ui(self):
         root = self.root
         root.resizable(True, True)
         root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
-        # Keep the whole window inside the visible desktop: on Windows the taskbar
-        # and the title bar are not part of winfo_screenheight.
-        screen_width = root.winfo_screenwidth()
-        screen_height = root.winfo_screenheight()
-        width = max(880, min(1140, screen_width - 80))
-        height = max(540, min(860, screen_height - 140))
-        root.minsize(min(900, screen_width - 40), min(560, screen_height - 160))
-        offset_x = max(0, (screen_width - width) // 2)
-        offset_y = max(0, min(40, screen_height - height - 80))
-        root.geometry(f"{width}x{height}+{offset_x}+{offset_y}")
+        # Provisional geometry so the window does not flash at a random size;
+        # _place_default_window measures the real frame and corrects it.
+        work_left, work_top, work_right, work_bottom = _work_area()
+        work_width = work_right - work_left
+        work_height = work_bottom - work_top
+        frame_width = max(min(WINDOW_MIN_WIDTH, work_width - 2 * WINDOW_MARGIN),
+                          min(WINDOW_MAX_WIDTH, work_width - 2 * WINDOW_MARGIN,
+                              int((work_height - 2 * WINDOW_MARGIN) * WINDOW_ASPECT[0] / WINDOW_ASPECT[1])))
+        frame_height = int(round(frame_width * WINDOW_ASPECT[1] / WINDOW_ASPECT[0]))
+        client_width = max(1, frame_width - 16)
+        client_height = max(1, frame_height - 40)
+        root.minsize(min(960, client_width), min(540, client_height))
+        root.geometry(f"{client_width}x{client_height}"
+                      f"{work_left + (work_width - frame_width) // 2:+d}"
+                      f"{work_top + (work_height - frame_height) // 2:+d}")
+        root.after(100, self._place_default_window)
 
         shell = tk.Frame(root, bg=CREAM_DEEP)
         shell.pack(fill="both", expand=True)
