@@ -8,7 +8,7 @@ using System.Windows.Forms;
 // when Python or the program files are missing.
 internal static class Launcher
 {
-    private const string Title = "FPS 外置准星";
+    private const string Title = "Crosshair-M4";
 
     [STAThread]
     private static void Main()

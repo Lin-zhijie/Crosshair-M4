@@ -1,10 +1,10 @@
-# FPS 外置准星
+# Crosshair-M4
 
-这是一个 Windows 纯 Python 外置准星。它只绘制一个透明的置顶窗口，不读取游戏画面、不注入进程、不发送键鼠输入。
+Crosshair-M4 是一个 Windows 纯 Python 外置准星。它只绘制一个透明的置顶窗口，不读取游戏画面、不注入进程、不发送键鼠输入。
 
 ## 运行
 
-安装 Python 3.10 或更高版本后，双击 `FPS Crosshair.exe` 即可启动，不会弹出控制台窗口。这个启动器内嵌程序图标，负责找到 pythonw.exe 并拉起 `crosshair.pyw`；找不到 Python 或程序文件时会弹出中文提示。
+安装 Python 3.10 或更高版本后，双击 `Crosshair-M4.exe` 即可启动，不会弹出控制台窗口。这个启动器内嵌程序图标，负责找到 pythonw.exe 并拉起 `crosshair.pyw`；找不到 Python 或程序文件时会弹出中文提示。
 
 也可以直接双击 `crosshair.pyw`，或在此目录运行：
 
@@ -17,9 +17,10 @@ python .\crosshair.py
 ## 图标与快捷方式
 
 - 图标：crosshair.ico 内含 16 / 32 / 48 / 64 / 128 / 256 六个尺寸（奶油底、墨线边框、粉色十字）。窗口标题栏、任务栏按钮、系统托盘图标和快捷方式全部引用这同一个文件，因此四处外观一致；文件缺失或版本过旧时会在启动时自动重新生成。
-- 启动器：`FPS Crosshair.exe` 是正式的点击入口（WinExe，无控制台窗口），图标内嵌自 crosshair.ico；源码在 `tools\launcher.cs`，可用 `tools\build_launcher.bat` 调用 Windows 自带的 C# 编译器重新生成。程序首次运行会把解释器路径写进 `pythonw.path`，启动器优先读取它，其次扫描 PATH，最后回退到常见安装目录。
-- 快捷方式：程序启动时会创建桌面 FPS Crosshair.lnk 与开始菜单 FPS Crosshair.lnk，目标就是这个 exe，图标指向 crosshair.ico；同时会刷新 Windows 10 的任务栏固定目录。若 exe 被删除，快捷方式会回退为 pythonw.exe 加 crosshair.pyw。
-- 固定到任务栏：界面底部有“快捷方式 / 固定到任务栏”按钮，可随时重建快捷方式并尝试固定。Windows 11 的 shell 不再对快捷方式暴露“固定到任务栏”动词（实测同一目录下的第三方快捷方式同样没有），因此自动固定会失败，需要在开始菜单中找到 FPS Crosshair，右键选择“固定到任务栏”。
+- 启动器：`Crosshair-M4.exe` 是正式的点击入口（WinExe，无控制台窗口），图标内嵌自 crosshair.ico；源码在 `tools\launcher.cs`，可用 `tools\build_launcher.bat` 调用 Windows 自带的 C# 编译器重新生成。程序首次运行会把解释器路径写进 `pythonw.path`，启动器优先读取它，其次扫描 PATH，最后回退到常见安装目录。
+- 快捷方式：程序启动时会创建桌面 Crosshair-M4.lnk 与开始菜单 Crosshair-M4.lnk，目标就是这个 exe，图标指向 crosshair.ico；同时会刷新 Windows 10 的任务栏固定目录。若 exe 被删除，快捷方式会回退为 pythonw.exe 加 crosshair.pyw。
+- 更名清理：项目由“FPS 外置准星 / FPS Crosshair”更名为 Crosshair-M4 后，旧的 `FPS Crosshair.lnk` 会在重建快捷方式时被自动删除，但仅限于目标或参数确实指向本项目目录的那一个，避免误删无关快捷方式。
+- 固定到任务栏：界面底部有“快捷方式 / 固定到任务栏”按钮，可随时重建快捷方式并尝试固定。Windows 11 的 shell 不再对快捷方式暴露“固定到任务栏”动词（实测同一目录下的第三方快捷方式同样没有），因此自动固定会失败，需要在开始菜单中找到 Crosshair-M4，右键选择“固定到任务栏”。
 - 更换图标后需要完全退出仍在运行的旧实例（托盘右键 → 退出程序）再重新启动，否则旧实例会继续显示它启动时加载的旧图标。
 
 ## 界面

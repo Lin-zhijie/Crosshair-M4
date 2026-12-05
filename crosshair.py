@@ -722,7 +722,7 @@ class NativeOverlay:
         USER32.RegisterClassExW(ctypes.byref(window_class))
         self.hwnd = USER32.CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            self._class_name, "FPS Crosshair", WS_POPUP,
+            self._class_name, "Crosshair-M4", WS_POPUP,
             0, 0, OVERLAY_SIZE, OVERLAY_SIZE, None, None, self._hinstance, None,
         )
         if not self.hwnd:
@@ -997,7 +997,7 @@ class PresetGrid(tk.Frame):
 class App:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("FPS 外置准星 // 奶油电玩实验室")
+        self.root.title("Crosshair-M4 // 奶油电玩实验室")
         self.root.configure(bg=CREAM_DEEP)
         self._tray_icon_path = _ensure_icon(Path(__file__).with_name("crosshair.ico"))
         try:
@@ -1328,7 +1328,7 @@ class App:
         self._tray_data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         self._tray_data.uCallbackMessage = WM_TRAY
         self._tray_data.hIcon = self._tray_hicon
-        self._tray_data.szTip = "FPS 外置准星"
+        self._tray_data.szTip = "Crosshair-M4"
         SHELL32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._tray_data))
         self._tray_old_proc = USER32.GetWindowLongPtrW(self.root.winfo_id(), GWL_WNDPROC)
 
@@ -1407,7 +1407,7 @@ class App:
                 self._status("已创建快捷方式并固定到任务栏")
                 return
         self._status("已创建桌面与开始菜单快捷方式；自动固定未成功，"
-                     "请在开始菜单右键 FPS Crosshair → 固定到任务栏")
+                     "请在开始菜单右键 Crosshair-M4 → 固定到任务栏")
 
     @staticmethod
     def _shortcut_links() -> list[Path]:
@@ -1418,7 +1418,7 @@ class App:
         if programs is None:
             programs = (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows"
                         / "Start Menu" / "Programs")
-        return [programs / "FPS Crosshair.lnk", desktop / "FPS Crosshair.lnk"]
+        return [programs / "Crosshair-M4.lnk", desktop / "Crosshair-M4.lnk"]
 
     @staticmethod
     def _pin_to_taskbar(link: Path) -> bool:
@@ -1455,7 +1455,7 @@ class App:
     def _launcher_target(self) -> tuple[Path, str, Path]:
         """Return (target, arguments, working directory) used by the shortcuts."""
         base = Path(__file__).resolve().parent
-        launcher = base / "FPS Crosshair.exe"
+        launcher = base / "Crosshair-M4.exe"
         if launcher.exists():
             return launcher, "", base
         return self._pythonw_path(), '"' + str(self._launch_script()) + '"', base
@@ -1754,9 +1754,9 @@ class App:
                 canvas.create_oval(x - radius, y - radius, x + radius, y + radius,
                                    fill=PINK if (row + column) % 2 else PURPLE,
                                    outline="", tags="stat")
-        canvas.create_text(30, 36, text="CROSSHAIR", anchor="w", font=(FONT_DISPLAY, 34),
+        canvas.create_text(30, 36, text="CROSSHAIR-M4", anchor="w", font=(FONT_DISPLAY, 34),
                            fill=PINK, tags="stat")
-        canvas.create_text(26, 32, text="CROSSHAIR", anchor="w", font=(FONT_DISPLAY, 34),
+        canvas.create_text(26, 32, text="CROSSHAIR-M4", anchor="w", font=(FONT_DISPLAY, 34),
                            fill=CREAM, tags="stat")
         canvas.create_text(28, 70, text="奶油电玩 · 准星实验室", anchor="w",
                            font=(FONT_CJK, 15, "bold"), fill=CYAN, tags="stat")
@@ -1902,7 +1902,7 @@ if __name__ == "__main__":
     try:
         App().run()
     except tk.TclError as exc:
-        messagebox.showerror("FPS 外置准星", f"无法启动图形界面：{exc}")
+        messagebox.showerror("Crosshair-M4", f"无法启动图形界面：{exc}")
 
 
 

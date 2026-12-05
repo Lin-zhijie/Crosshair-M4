@@ -1,6 +1,6 @@
 Option Explicit
 
-' Creates the launcher shortcuts for the crosshair.
+' Creates the launcher shortcuts for Crosshair-M4.
 ' Usage: wscript create_shortcuts.vbs <target> <arguments|-> <workingDir> <icon>
 ' The file is intentionally ASCII only: wscript reads .vbs as ANSI, so any
 ' non-ASCII literal would be mangled on a Chinese Windows install.
@@ -21,20 +21,23 @@ If arguments = "-" Then arguments = ""
 If Not fso.FileExists(target) Then WScript.Quit 0
 
 desktopDir = shellApp.Namespace(&H10).Self.Path
-desktopLink = desktopDir & "\FPS Crosshair.lnk"
+desktopLink = desktopDir & "\Crosshair-M4.lnk"
 CreateLink desktopLink, target, arguments, workingDir, iconPath
+RemoveLegacyLink desktopDir & "\FPS Crosshair.lnk", workingDir
 
 programsDir = shellApp.Namespace(&H02).Self.Path
 If Not fso.FolderExists(programsDir) Then EnsureFolder programsDir
-programsLink = programsDir & "\FPS Crosshair.lnk"
+programsLink = programsDir & "\Crosshair-M4.lnk"
 CreateLink programsLink, target, arguments, workingDir, iconPath
+RemoveLegacyLink programsDir & "\FPS Crosshair.lnk", workingDir
 
 ' Windows 10 still reads this folder; Windows 11 needs the pin verb, which the
 ' Python side performs through PowerShell.
 taskbarDir = shell.ExpandEnvironmentStrings("%APPDATA%") & "\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
 If Not fso.FolderExists(taskbarDir) Then EnsureFolder taskbarDir
-taskbarLink = taskbarDir & "\FPS Crosshair.lnk"
+taskbarLink = taskbarDir & "\Crosshair-M4.lnk"
 CreateLink taskbarLink, target, arguments, workingDir, iconPath
+RemoveLegacyLink taskbarDir & "\FPS Crosshair.lnk", workingDir
 
 Sub CreateLink(linkPath, targetPath, argumentText, workDir, iconFile)
     Dim link
@@ -43,8 +46,26 @@ Sub CreateLink(linkPath, targetPath, argumentText, workDir, iconFile)
     link.Arguments = argumentText
     link.WorkingDirectory = workDir
     link.IconLocation = iconFile & ",0"
-    link.Description = "FPS Crosshair"
+    link.Description = "Crosshair-M4"
     link.Save
+End Sub
+
+' Removes the shortcut created before the rename, but only when it really
+' points into this project folder.
+Sub RemoveLegacyLink(linkPath, projectDir)
+    Dim link, target, args
+    If Len(projectDir) < 4 Then Exit Sub
+    If Not fso.FileExists(linkPath) Then Exit Sub
+    On Error Resume Next
+    Set link = shell.CreateShortcut(linkPath)
+    target = link.TargetPath
+    args = link.Arguments
+    On Error GoTo 0
+    If InStr(1, target & " " & args, projectDir, 1) > 0 Then
+        On Error Resume Next
+        fso.DeleteFile linkPath, True
+        On Error GoTo 0
+    End If
 End Sub
 
 Sub EnsureFolder(folderPath)
