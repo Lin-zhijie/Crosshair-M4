@@ -1653,9 +1653,9 @@ class App:
             if message == WM_TRAY:
                 event = lparam & 0xFFFF
                 if event == WM_RBUTTONUP:
-                    self.root.after_idle(self._show_tray_menu)
+                    self._show_tray_menu()
                 elif event == WM_LBUTTONDBLCLK:
-                    self.root.after_idle(self.show_from_tray)
+                    self.show_from_tray()
                 return 0
             return USER32.CallWindowProcW(self._tray_old_proc, hwnd, message, wparam, lparam)
 
