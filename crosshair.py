@@ -9,6 +9,7 @@ window only.
 from __future__ import annotations
 
 import base64
+import collections
 import ctypes
 import json
 import math
@@ -19,6 +20,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import uuid
 import zlib
@@ -181,6 +183,22 @@ SHELL32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
 SHELL32.SHGetPropertyStoreForWindow.argtypes = [
     wintypes.HWND, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
 SHELL32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
+USER32.CreatePopupMenu.argtypes = []
+USER32.CreatePopupMenu.restype = wintypes.HMENU
+USER32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, ctypes.c_size_t, wintypes.LPCWSTR]
+USER32.AppendMenuW.restype = wintypes.BOOL
+USER32.TrackPopupMenu.argtypes = [
+    wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HWND, ctypes.c_void_p]
+USER32.TrackPopupMenu.restype = wintypes.BOOL
+USER32.DestroyMenu.argtypes = [wintypes.HMENU]
+USER32.DestroyMenu.restype = wintypes.BOOL
+USER32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
+USER32.GetCursorPos.restype = wintypes.BOOL
+USER32.SetForegroundWindow.argtypes = [wintypes.HWND]
+USER32.SetForegroundWindow.restype = wintypes.BOOL
+USER32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+USER32.PostMessageW.restype = wintypes.BOOL
 USER32.DestroyIcon.argtypes = [wintypes.HICON]
 USER32.DestroyIcon.restype = wintypes.BOOL
 USER32.SetProcessDPIAware.argtypes = []
@@ -206,10 +224,20 @@ SW_HIDE = 0
 SW_SHOW = 5
 WM_PAINT = 0x000F
 WM_ERASEBKGND = 0x0014
+WM_NULL = 0x0000
 WM_APP = 0x8000
 WM_TRAY = WM_APP + 42
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
+MF_STRING = 0x0000
+MF_SEPARATOR = 0x0800
+TPM_LEFTALIGN = 0x0000
+TPM_RIGHTBUTTON = 0x0002
+TPM_NONOTIFY = 0x0080
+TPM_RETURNCMD = 0x0100
+TRAY_CMD_SHOW = 1
+TRAY_CMD_TOGGLE = 2
+TRAY_CMD_EXIT = 3
 NIM_ADD = 0x00000000
 NIM_DELETE = 0x00000002
 NIF_MESSAGE = 0x00000001
@@ -247,6 +275,15 @@ APP_DIR = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 CONFIG_PATH = APP_DIR / "crosshair_settings.json"
 
+_TRACE_PATH = os.environ.get("CROSSHAIR_EXIT_TRACE")
+_TRACE_T0 = time.perf_counter()
+
+
+def _trace(message: str) -> None:
+    if _TRACE_PATH:
+        with open(_TRACE_PATH, "a", encoding="utf-8") as handle:
+            handle.write(f"{time.perf_counter() - _TRACE_T0:10.6f}  {message}\n")
+
 # The frozen build owns its taskbar window directly. The same explicit ID is
 # written to the process, top-level window and Start menu shortcut so Windows
 # groups all three as Crosshair-M4.
@@ -270,6 +307,9 @@ WINDOW_MARGIN = 24
 ANIMATION_INTERVAL_MS = 100
 CHANGE_COMMIT_DELAY_MS = 140
 STARTUP_MAINTENANCE_DELAY_MS = 1800
+# Tray commands are queued by the tray window procedure and drained by a Tk
+# timer, so the callback itself never touches Tcl (see _queue_tray_command).
+TRAY_POLL_INTERVAL_MS = 30
 
 # ------------------------------------------------------------------ palette
 CREAM = "#FFF4DC"
@@ -1266,6 +1306,8 @@ class App:
         self._ui_events = queue.SimpleQueue()
         self._ui_jobs = 0
         self._ui_poll_job = None
+        self._tray_commands = collections.deque()
+        self._tray_poll_job = None
         self._shortcut_work_lock = threading.Lock()
         self._shutting_down = False
         self._header_signature = None
@@ -1646,46 +1688,94 @@ class App:
         self._tray_data.hIcon = self._tray_hicon
         self._tray_data.szTip = "Crosshair-M4"
         SHELL32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._tray_data))
+        self._native_menu = USER32.CreatePopupMenu()
+        for label, command_id in (
+            ("显示设置", TRAY_CMD_SHOW),
+            ("显示 / 隐藏准星", TRAY_CMD_TOGGLE),
+        ):
+            USER32.AppendMenuW(self._native_menu, MF_STRING, command_id, label)
+        USER32.AppendMenuW(self._native_menu, MF_SEPARATOR, 0, None)
+        USER32.AppendMenuW(self._native_menu, MF_STRING, TRAY_CMD_EXIT, "退出程序")
         self._tray_old_proc = USER32.GetWindowLongPtrW(self.root.winfo_id(), GWL_WNDPROC)
 
         @WNDPROC
         def tray_proc(hwnd, message, wparam, lparam):
+            # This runs as a ctypes callback inside Tk's window procedure.
+            # Only Win32 and plain Python are safe here: any Tcl call that
+            # pumps messages re-enters Python with an inconsistent thread
+            # state and aborts the process, so commands are queued instead.
             if message == WM_TRAY:
                 event = lparam & 0xFFFF
                 if event == WM_RBUTTONUP:
-                    self._show_tray_menu()
+                    _trace("tray WM_RBUTTONUP")
+                    self._show_native_tray_menu(hwnd)
                 elif event == WM_LBUTTONDBLCLK:
-                    self.show_from_tray()
+                    self._queue_tray_command(TRAY_CMD_SHOW)
                 return 0
             return USER32.CallWindowProcW(self._tray_old_proc, hwnd, message, wparam, lparam)
 
         self._tray_proc = tray_proc
         USER32.SetWindowLongPtrW(self.root.winfo_id(), GWL_WNDPROC, ctypes.cast(tray_proc, ctypes.c_void_p).value)
+        self._schedule_tray_poll()
 
-    def _show_tray_menu(self):
-        if getattr(self, "_tray_menu", None):
-            self._tray_menu.destroy()
-        menu = tk.Menu(self.root, tearoff=0, bg=CREAM, fg=INK,
-                       activebackground=PINK, activeforeground=WHITE,
-                       borderwidth=0, relief="flat", font=(FONT_CJK, 9, "bold"))
-        menu.add_command(label="显示设置",
-                         command=lambda: self._queue_tray_action(self.show_from_tray))
-        menu.add_command(label="显示 / 隐藏准星",
-                         command=lambda: self._queue_tray_action(self._toggle_button))
-        menu.add_separator()
-        menu.add_command(label="退出程序", command=self._exit_app)
-        self._tray_menu = menu
+    def _show_native_tray_menu(self, hwnd):
+        """Track a native popup menu in the tray callback.
+
+        Tk menus run their own modal message loop and invoke Python commands
+        while still nested inside the tray callback. On Python 3.13 that
+        re-enters the interpreter with no thread state and aborts the process,
+        which Windows then reports after a multi-second delay. A native menu
+        only returns the chosen command here, and the action itself is queued
+        for the Tk main loop so nothing in this callback touches Tcl.
+        """
+        _trace("native menu open")
+        point = POINT()
+        USER32.GetCursorPos(ctypes.byref(point))
+        USER32.SetForegroundWindow(hwnd)
+        command = USER32.TrackPopupMenu(
+            self._native_menu,
+            TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
+            point.x, point.y, 0, hwnd, None,
+        )
+        # Let the menu finish its own teardown before anything else runs.
+        USER32.PostMessageW(hwnd, WM_NULL, 0, 0)
+        if command:
+            self._queue_tray_command(int(command))
+        _trace(f"native menu closed command={command}")
+
+    def _queue_tray_command(self, command):
+        """Hand a tray command to the Tk main loop.
+
+        The tray callback is a ctypes window procedure, so it must not call
+        into Tk: deiconify/lift/focus_force pump messages synchronously and
+        re-entering Python from there kills the process with a fatal
+        PyEval_RestoreThread error. Queueing keeps the callback pure Win32.
+        """
+        if self._shutting_down:
+            return
+        self._tray_commands.append(int(command))
+        _trace(f"tray command queued {command}")
+
+    def _schedule_tray_poll(self):
+        if self._tray_poll_job is None and not self._shutting_down:
+            self._tray_poll_job = self.root.after(TRAY_POLL_INTERVAL_MS, self._poll_tray_commands)
+
+    def _poll_tray_commands(self):
+        self._tray_poll_job = None
         try:
-            menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
-        except tk.TclError:
-            if not self._shutting_down:
-                raise
+            while self._tray_commands and not self._shutting_down:
+                self._run_tray_command(self._tray_commands.popleft())
+        finally:
+            self._schedule_tray_poll()
 
-    def _queue_tray_action(self, action):
-        """Close the blocking popup loop before running any Tk action."""
-        if getattr(self, "_tray_menu", None):
-            self._tray_menu.unpost()
-        self.root.after_idle(action)
+    def _run_tray_command(self, command):
+        _trace(f"tray command {command}")
+        if command == TRAY_CMD_SHOW:
+            self.show_from_tray()
+        elif command == TRAY_CMD_TOGGLE:
+            self._toggle_button()
+        elif command == TRAY_CMD_EXIT:
+            self._exit_app()
 
     def show_from_tray(self):
         self.root.deiconify()
@@ -1711,6 +1801,9 @@ class App:
     def _remove_tray(self):
         if hasattr(self, "_tray_data"):
             SHELL32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._tray_data))
+        if getattr(self, "_native_menu", None):
+            USER32.DestroyMenu(self._native_menu)
+            self._native_menu = None
         if getattr(self, "_tray_hicon", None):
             USER32.DestroyIcon(self._tray_hicon)
             self._tray_hicon = None
@@ -1834,21 +1927,31 @@ class App:
 
 
     def _exit_app(self):
+        _trace("exit start")
         if self._shutting_down:
+            _trace("exit already shutting down")
             return
         self._flush_changes()
+        _trace("exit flushed")
         self._shutting_down = True
         self._cancel_animation()
+        _trace("exit animation cancelled")
         for job in self.root.tk.splitlist(self.root.tk.call("after", "info")):
             try:
                 self.root.after_cancel(job)
             except tk.TclError:
                 pass
         self._ui_poll_job = None
+        self._tray_poll_job = None
+        self._tray_commands.clear()
         self._save_settings()
+        _trace("exit settings saved")
         self.root.withdraw()
+        _trace("exit withdrawn")
         self._remove_tray()
+        _trace("exit tray removed")
         self.overlay.destroy()
+        _trace("exit overlay destroyed")
         os._exit(0)
 
     def close(self):
