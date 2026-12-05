@@ -1,7 +1,9 @@
 """A Windows-only, click-through FPS crosshair overlay.
 
 The overlay only paints a small transparent window. It does not inspect,
-inject into, or otherwise communicate with a game process.
+inject into, or otherwise communicate with a game process. The crosshair
+itself never animates: every moving light effect lives in the settings
+window only.
 """
 
 from __future__ import annotations
@@ -9,14 +11,14 @@ from __future__ import annotations
 import ctypes
 import json
 import math
-import sys
 import struct
 import subprocess
+import sys
 import tkinter as tk
 import zlib
 from ctypes import wintypes
 from pathlib import Path
-from tkinter import colorchooser, messagebox, ttk
+from tkinter import colorchooser, messagebox, simpledialog
 
 
 if sys.platform != "win32":
@@ -72,24 +74,6 @@ USER32.LoadIconW.restype = wintypes.HICON
 USER32.ValidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
 USER32.ValidateRect.restype = wintypes.BOOL
 
-GDI32 = ctypes.windll.gdi32
-GDI32.CreateSolidBrush.argtypes = [wintypes.COLORREF]
-GDI32.CreateSolidBrush.restype = wintypes.HBRUSH
-GDI32.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.COLORREF]
-GDI32.CreatePen.restype = wintypes.HANDLE
-GDI32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-GDI32.SelectObject.restype = wintypes.HGDIOBJ
-GDI32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-GDI32.DeleteObject.restype = wintypes.BOOL
-GDI32.MoveToEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-GDI32.MoveToEx.restype = wintypes.BOOL
-GDI32.LineTo.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-GDI32.LineTo.restype = wintypes.BOOL
-GDI32.Ellipse.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-GDI32.Ellipse.restype = wintypes.BOOL
-USER32.FillRect.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.HBRUSH]
-USER32.FillRect.restype = ctypes.c_int
-
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
 
@@ -120,6 +104,32 @@ class NOTIFYICONDATAW(ctypes.Structure):
     ]
 
 
+class POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+GDI32 = ctypes.windll.gdi32
+GDI32.CreateSolidBrush.argtypes = [wintypes.COLORREF]
+GDI32.CreateSolidBrush.restype = wintypes.HBRUSH
+GDI32.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.COLORREF]
+GDI32.CreatePen.restype = wintypes.HANDLE
+GDI32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+GDI32.SelectObject.restype = wintypes.HGDIOBJ
+GDI32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+GDI32.DeleteObject.restype = wintypes.BOOL
+GDI32.MoveToEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+GDI32.MoveToEx.restype = wintypes.BOOL
+GDI32.LineTo.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+GDI32.LineTo.restype = wintypes.BOOL
+GDI32.Ellipse.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+GDI32.Ellipse.restype = wintypes.BOOL
+GDI32.Polyline.argtypes = [wintypes.HDC, ctypes.POINTER(POINT), ctypes.c_int]
+GDI32.Polyline.restype = wintypes.BOOL
+GDI32.Polygon.argtypes = [wintypes.HDC, ctypes.POINTER(POINT), ctypes.c_int]
+GDI32.Polygon.restype = wintypes.BOOL
+USER32.FillRect.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.HBRUSH]
+USER32.FillRect.restype = ctypes.c_int
+
 SHELL32 = ctypes.windll.shell32
 SHELL32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 SHELL32.Shell_NotifyIconW.restype = wintypes.BOOL
@@ -143,26 +153,22 @@ LWA_COLORKEY = 0x00000001
 WS_POPUP = 0x80000000
 CS_HREDRAW = 0x0002
 CS_VREDRAW = 0x0001
-CW_USEDEFAULT = -2147483648
 SW_HIDE = 0
 SW_SHOW = 5
 WM_PAINT = 0x000F
 WM_ERASEBKGND = 0x0014
-WM_DESTROY = 0x0002
 WM_APP = 0x8000
 WM_TRAY = WM_APP + 42
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 NIM_ADD = 0x00000000
 NIM_DELETE = 0x00000002
-NIM_SETVERSION = 0x00000004
 NIF_MESSAGE = 0x00000001
 NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
 IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x00000010
 LR_DEFAULTSIZE = 0x00000040
-HWND_MESSAGE = -3
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
@@ -172,22 +178,147 @@ WM_NCHITTEST = 0x0084
 WM_MOUSEACTIVATE = 0x0021
 HTTRANSPARENT = -1
 MA_NOACTIVATE = 3
+PS_SOLID = 0
+PS_NULL = 5
 
-TRANSPARENT_KEY = "#010101"
-OVERLAY_SIZE = 320
+KEY_RGB = (1, 1, 1)
+KEY_HEX = "#010101"
+OVERLAY_SIZE = 400
 CONFIG_PATH = Path(__file__).with_name("crosshair_settings.json")
 
-PRESETS = {
-    "霓虹经典": {"style": "十字", "color": "#39f2a5", "length": 18, "thickness": 2, "gap": 7, "outline": 2, "dot": 4},
-    "赛博断线": {"style": "四角", "color": "#55e7ff", "length": 18, "thickness": 3, "gap": 9, "outline": 2, "dot": 3},
-    "紫电环刃": {"style": "环形十字", "color": "#d66bff", "length": 15, "thickness": 2, "gap": 6, "outline": 2, "dot": 3},
-    "锁定四点": {"style": "四点", "color": "#ffe28a", "length": 17, "thickness": 2, "gap": 7, "outline": 1, "dot": 6},
-    "三角猎手": {"style": "三角", "color": "#ff5fcf", "length": 22, "thickness": 3, "gap": 5, "outline": 2, "dot": 3},
-    "像素花瓣": {"style": "花瓣", "color": "#ff8a58", "length": 16, "thickness": 2, "gap": 5, "outline": 2, "dot": 3},
-    "星芒爆裂": {"style": "星芒", "color": "#f8f8ff", "length": 15, "thickness": 2, "gap": 4, "outline": 2, "dot": 4},
-    "幽灵微点": {"style": "点", "color": "#b8ff6a", "length": 10, "thickness": 2, "gap": 2, "outline": 1, "dot": 7},
+# ------------------------------------------------------------------ palette
+CREAM = "#FFF4DC"
+CREAM_DEEP = "#FFE7BC"
+INK = "#17102B"
+HEADER_BG = "#140B2E"
+STAGE_DARK = "#0C0719"
+STAGE_SCENE = "#0E0920"
+PINK = "#FF2E93"
+CYAN = "#19E3FF"
+YELLOW = "#FFD93B"
+PURPLE = "#8B5CFF"
+MINT = "#1FE6A0"
+ORANGE = "#FF7A2F"
+WHITE = "#FFFFFF"
+FONT_CJK = "Microsoft YaHei UI"
+FONT_DISPLAY = "Impact"
+
+# ------------------------------------------------------------------ shapes
+STYLE_OPTIONS = [
+    "十字", "十字 + 中心点", "中心点", "点", "圆圈", "环点", "四角", "环形十字",
+    "四点", "三角", "花瓣", "星芒", "T 型", "X 型", "菱形", "箭头", "括号",
+    "双环", "六边形", "闪电", "猫耳", "心形", "刀锋", "像素", "瞄准镜", "爆裂", "方框",
+]
+
+DEFAULT_SHAPE = {
+    "style": "十字", "color": "#39f2a5", "length": 18, "thickness": 2,
+    "gap": 7, "outline": 2, "dot": 4, "glow": 0, "opacity": 100,
 }
-STYLE_OPTIONS = ["十字", "十字 + 中心点", "中心点", "点", "圆圈", "四角", "环形十字", "四点", "三角", "花瓣", "星芒"]
+
+SHAPE_LIMITS = {
+    "length": (1, 80), "thickness": (1, 12), "gap": (0, 40),
+    "outline": (0, 8), "dot": (1, 20), "glow": (0, 6), "opacity": (10, 100),
+}
+
+PRESETS = {
+    "霓虹经典": {"category": "经典", "style": "十字", "color": "#39f2a5", "length": 18, "thickness": 2, "gap": 7, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+    "极简白点": {"category": "经典", "style": "点", "color": "#ffffff", "length": 10, "thickness": 2, "gap": 2, "outline": 1, "dot": 4, "glow": 0, "opacity": 100},
+    "黄金十字": {"category": "经典", "style": "十字", "color": "#ffd23f", "length": 16, "thickness": 3, "gap": 6, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+    "激光红线": {"category": "经典", "style": "十字", "color": "#ff2e4d", "length": 22, "thickness": 1, "gap": 4, "outline": 1, "dot": 3, "glow": 0, "opacity": 100},
+    "战术瞄准镜": {"category": "经典", "style": "瞄准镜", "color": "#e8f7ff", "length": 26, "thickness": 1, "gap": 8, "outline": 1, "dot": 3, "glow": 0, "opacity": 100},
+    "深海蓝环": {"category": "经典", "style": "圆圈", "color": "#3fa9ff", "length": 14, "thickness": 2, "gap": 8, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+    "环点追踪": {"category": "经典", "style": "环点", "color": "#55e7ff", "length": 14, "thickness": 2, "gap": 9, "outline": 2, "dot": 5, "glow": 1, "opacity": 100},
+    "赛博断线": {"category": "赛博", "style": "四角", "color": "#55e7ff", "length": 18, "thickness": 3, "gap": 9, "outline": 2, "dot": 3, "glow": 0, "opacity": 100},
+    "紫电环刃": {"category": "赛博", "style": "环形十字", "color": "#d66bff", "length": 15, "thickness": 2, "gap": 6, "outline": 2, "dot": 3, "glow": 2, "opacity": 100},
+    "霓虹箭头": {"category": "赛博", "style": "箭头", "color": "#ff2e93", "length": 14, "thickness": 3, "gap": 6, "outline": 2, "dot": 4, "glow": 2, "opacity": 100},
+    "双重幻影": {"category": "赛博", "style": "双环", "color": "#19e3ff", "length": 16, "thickness": 2, "gap": 10, "outline": 1, "dot": 4, "glow": 2, "opacity": 100},
+    "毒液绿X": {"category": "赛博", "style": "X 型", "color": "#b8ff6a", "length": 16, "thickness": 3, "gap": 6, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+    "暗夜紫菱": {"category": "赛博", "style": "菱形", "color": "#8b5cff", "length": 14, "thickness": 2, "gap": 8, "outline": 2, "dot": 3, "glow": 2, "opacity": 100},
+    "蜂巢协议": {"category": "赛博", "style": "六边形", "color": "#ffd93b", "length": 16, "thickness": 2, "gap": 10, "outline": 1, "dot": 4, "glow": 1, "opacity": 100},
+    "方框警戒": {"category": "赛博", "style": "方框", "color": "#ff6b35", "length": 16, "thickness": 2, "gap": 10, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+    "猫耳少女": {"category": "动漫", "style": "猫耳", "color": "#ff7ad9", "length": 16, "thickness": 2, "gap": 8, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+    "奶油甜心": {"category": "动漫", "style": "心形", "color": "#ff4d6d", "length": 12, "thickness": 2, "gap": 10, "outline": 2, "dot": 5, "glow": 0, "opacity": 100},
+    "樱花十字": {"category": "动漫", "style": "十字 + 中心点", "color": "#ff9ecf", "length": 14, "thickness": 2, "gap": 5, "outline": 2, "dot": 6, "glow": 0, "opacity": 100},
+    "漫画爆线": {"category": "动漫", "style": "爆裂", "color": "#fff07a", "length": 18, "thickness": 3, "gap": 8, "outline": 2, "dot": 5, "glow": 1, "opacity": 100},
+    "像素方块": {"category": "动漫", "style": "像素", "color": "#7dffb0", "length": 10, "thickness": 2, "gap": 6, "outline": 2, "dot": 6, "glow": 0, "opacity": 100},
+    "星芒爆裂": {"category": "动漫", "style": "星芒", "color": "#f8f8ff", "length": 15, "thickness": 2, "gap": 4, "outline": 2, "dot": 4, "glow": 2, "opacity": 100},
+    "像素花瓣": {"category": "动漫", "style": "花瓣", "color": "#ff8a58", "length": 16, "thickness": 2, "gap": 5, "outline": 2, "dot": 3, "glow": 0, "opacity": 100},
+    "闪电脉冲": {"category": "奇特", "style": "闪电", "color": "#ffe600", "length": 18, "thickness": 3, "gap": 8, "outline": 2, "dot": 4, "glow": 2, "opacity": 100},
+    "夜之刀锋": {"category": "奇特", "style": "刀锋", "color": "#ff3355", "length": 16, "thickness": 2, "gap": 6, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+    "锁定四点": {"category": "奇特", "style": "四点", "color": "#ffe28a", "length": 17, "thickness": 2, "gap": 7, "outline": 1, "dot": 6, "glow": 0, "opacity": 100},
+    "三角猎手": {"category": "奇特", "style": "三角", "color": "#ff5fcf", "length": 22, "thickness": 3, "gap": 5, "outline": 2, "dot": 3, "glow": 0, "opacity": 100},
+    "括号锁定": {"category": "奇特", "style": "括号", "color": "#39f2a5", "length": 14, "thickness": 2, "gap": 10, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+    "幽灵微点": {"category": "奇特", "style": "点", "color": "#b8ff6a", "length": 10, "thickness": 2, "gap": 2, "outline": 1, "dot": 7, "glow": 0, "opacity": 100},
+    "T 型猎鹰": {"category": "奇特", "style": "T 型", "color": "#19e3ff", "length": 16, "thickness": 2, "gap": 6, "outline": 2, "dot": 4, "glow": 0, "opacity": 100},
+}
+
+FILTERS = ["全部", "经典", "赛博", "动漫", "奇特"]
+PREVIEW_MODES = [("scene", "场景"), ("dark", "深色"), ("cream", "奶油")]
+SWATCHES = [PINK, CYAN, YELLOW, MINT, PURPLE, ORANGE, "#ffffff", "#ff2e4d"]
+
+
+# ------------------------------------------------------------------ helpers
+def _clamp_int(value, low, high, default):
+    try:
+        number = int(round(float(value)))
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
+def _clean_color(value, default):
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) == 7 and text[0] == "#":
+            try:
+                int(text[1:], 16)
+            except ValueError:
+                return default
+            return text.lower()
+    return default
+
+
+def clean_shape(values, fallback=None):
+    """Return a validated shape dictionary built from untrusted values."""
+    base = dict(DEFAULT_SHAPE)
+    if isinstance(fallback, dict):
+        base.update({key: fallback[key] for key in DEFAULT_SHAPE if key in fallback})
+    source = values if isinstance(values, dict) else {}
+    style = source.get("style")
+    shape = {
+        "style": style if style in STYLE_OPTIONS else base["style"],
+        "color": _clean_color(source.get("color"), base["color"]),
+    }
+    for key, (low, high) in SHAPE_LIMITS.items():
+        shape[key] = _clamp_int(source.get(key, base[key]), low, high, base[key])
+    return shape
+
+
+def _hex_to_rgb(value):
+    text = str(value).lstrip("#")
+    try:
+        return tuple(int(text[index:index + 2], 16) for index in (0, 2, 4))
+    except (ValueError, IndexError):
+        return (57, 242, 165)
+
+
+def _rgb_to_hex(rgb):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(channel)))) for channel in rgb)
+
+
+def _rgb_to_colorref(rgb):
+    red, green, blue = (max(0, min(255, int(round(channel)))) for channel in rgb)
+    return red | (green << 8) | (blue << 16)
+
+
+def _mix(rgb, key, amount):
+    """Blend rgb toward key. Key-coloured pixels stay visible on the overlay."""
+    amount = max(0.0, min(1.0, float(amount)))
+    mixed = tuple(int(round(channel + (target - channel) * amount))
+                  for channel, target in zip(rgb, key))
+    if tuple(key) == KEY_RGB:
+        mixed = tuple(max(2, channel) for channel in mixed)
+    return mixed
 
 
 def _virtual_monitors() -> list[tuple[int, int, int, int, str]]:
@@ -212,6 +343,331 @@ def _virtual_monitors() -> list[tuple[int, int, int, int, str]]:
         height = USER32.GetSystemMetrics(1)
         monitors.append((0, 0, width, height, "显示器 1"))
     return monitors
+
+
+# ------------------------------------------------------------------ geometry
+def build_shape(style: str, length: int, gap: int, dot: int, thickness: int) -> list[tuple]:
+    """Return drawing primitives centred on (0, 0) for one crosshair style."""
+    L = max(1, int(length))
+    G = max(0, int(gap))
+    T = max(1, int(thickness))
+    R = max(0.5, float(dot) / 2.0)
+    prims: list[tuple] = []
+
+    def line(x1, y1, x2, y2):
+        prims.append(("line", float(x1), float(y1), float(x2), float(y2)))
+
+    def poly(points, closed=False):
+        prims.append(("polyline", [(float(x), float(y)) for x, y in points], bool(closed)))
+
+    def circle(radius):
+        prims.append(("circle", 0.0, 0.0, float(radius)))
+
+    def dot_at(x, y, radius=None, plain=False):
+        prims.append(("plain_dot" if plain else "dot", float(x), float(y),
+                      float(R if radius is None else radius)))
+
+    def fill(points, plain=False):
+        prims.append(("plain_fill" if plain else "polyfill",
+                      [(float(x), float(y)) for x, y in points]))
+
+    def arc(radius, start, extent):
+        steps = max(8, int(abs(extent) / 8))
+        points = []
+        for index in range(steps + 1):
+            angle = math.radians(start + extent * index / steps)
+            points.append((radius * math.cos(angle), radius * math.sin(angle)))
+        poly(points)
+
+    reach = G + L
+
+    if style in ("十字", "十字 + 中心点"):
+        line(-reach, 0, -G, 0)
+        line(G, 0, reach, 0)
+        line(0, -reach, 0, -G)
+        line(0, G, 0, reach)
+    if style in ("十字 + 中心点", "中心点"):
+        dot_at(0, 0)
+    if style == "点":
+        dot_at(0, 0, plain=True)
+    if style == "圆圈":
+        circle(max(2, reach))
+    if style == "环点":
+        circle(max(2, reach))
+        dot_at(0, 0)
+    if style == "四角":
+        for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            x, y = sx * reach, sy * reach
+            line(x, y, x - sx * L, y)
+            line(x, y, x, y - sy * L)
+    if style == "环形十字":
+        radius = max(2, reach)
+        circle(radius)
+        arm = max(4, L // 2)
+        line(-radius - G - arm, 0, -radius - G, 0)
+        line(radius + G, 0, radius + G + arm, 0)
+        line(0, -radius - G - arm, 0, -radius - G)
+        line(0, radius + G, 0, radius + G + arm)
+    if style == "四点":
+        distance = G + L // 2
+        for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            dot_at(sx * distance, sy * distance)
+    if style == "三角":
+        poly([(0, -reach), (-L, G + L // 2), (L, G + L // 2)], closed=True)
+    if style == "花瓣":
+        for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            line(sx * G, sy * G, sx * reach, sy * reach)
+        circle(max(2, G))
+    if style == "X 型":
+        for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            line(sx * G, sy * G, sx * reach, sy * reach)
+        dot_at(0, 0)
+    if style == "星芒":
+        for sx, sy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
+            line(sx * G, sy * G, sx * reach, sy * reach)
+    if style == "T 型":
+        line(-L, -G, L, -G)
+        line(0, G, 0, reach)
+    if style == "菱形":
+        radius = max(2, reach)
+        poly([(0, -radius), (radius, 0), (0, radius), (-radius, 0)], closed=True)
+    if style == "箭头":
+        poly([(-L, -G), (0, -reach), (L, -G)])
+        line(0, G, 0, reach)
+    if style == "括号":
+        radius = max(2, reach)
+        arc(radius, 120, 120)
+        arc(radius, -60, 120)
+    if style == "双环":
+        circle(max(2, reach))
+        circle(max(2, G + L // 2))
+    if style == "六边形":
+        radius = max(2, reach)
+        poly([(radius * math.cos(math.radians(30 + 60 * index)),
+               radius * math.sin(math.radians(30 + 60 * index))) for index in range(6)], closed=True)
+    if style == "闪电":
+        poly([(0.30 * L, -reach), (-0.22 * L, -0.12 * reach),
+              (0.22 * L, -0.12 * reach), (-0.30 * L, reach)])
+    if style == "猫耳":
+        base = max(3.0, float(reach))
+        ear_floor = -max(1.0, G * 0.2)
+        for sx in (-1, 1):
+            fill([(sx * base, ear_floor), (sx * base * 0.55, -base), (sx * base * 0.16, ear_floor)])
+        dot_at(0, 0)
+        whisker = max(4.0, float(L))
+        for sx in (-1, 1):
+            line(sx * (G + 2), 2, sx * (G + 2 + whisker), 2 + whisker * 0.35)
+            line(sx * (G + 2), 2, sx * (G + 2 + whisker), 2 - whisker * 0.30)
+    if style == "心形":
+        radius = max(3.0, float(reach))
+        points = []
+        for index in range(48):
+            angle = math.pi * 2 * index / 48
+            x = 16 * math.sin(angle) ** 3
+            y = 13 * math.cos(angle) - 5 * math.cos(2 * angle) - 2 * math.cos(3 * angle) - math.cos(4 * angle)
+            points.append((x * radius / 17.0, -(y + 2.5) * radius / 17.0))
+        poly(points, closed=True)
+    if style == "刀锋":
+        base = float(G)
+        tip = float(reach)
+        half = max(2.0, L * 0.26)
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            px, py = -dy, dx
+            fill([(dx * base + px * half, dy * base + py * half),
+                  (dx * tip, dy * tip),
+                  (dx * base - px * half, dy * base - py * half)])
+    if style == "像素":
+        block = max(3.0, T * 2.0)
+        half = block / 2.0
+        count = max(1, int((L + G) // block))
+        fill([(-half, -half), (half, -half), (half, half), (-half, half)])
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            for index in range(count):
+                start = G + index * block
+                end = start + block - 1
+                if dx:
+                    fill([(dx * start, -half), (dx * end, -half), (dx * end, half), (dx * start, half)])
+                else:
+                    fill([(-half, dy * start), (half, dy * start), (half, dy * end), (-half, dy * end)])
+    if style == "瞄准镜":
+        radius = float(reach)
+        line(-radius, 0, radius, 0)
+        line(0, -radius, 0, radius)
+        post = max(4.0, L * 0.45)
+        half = max(1.5, T * 1.5)
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            inner, outer = radius - post, radius
+            if dx:
+                fill([(dx * inner, -half), (dx * outer, -half), (dx * outer, half), (dx * inner, half)])
+            else:
+                fill([(-half, dy * inner), (half, dy * inner), (half, dy * outer), (-half, dy * outer)])
+        step = max(3.0, L / 4.0)
+        for index in range(1, 4):
+            offset = index * step
+            if offset < radius - post:
+                line(offset, -half, offset, half)
+                line(-offset, -half, -offset, half)
+        dot_at(0, 0, plain=True)
+    if style == "爆裂":
+        inner = float(G)
+        long_reach = float(reach)
+        short_reach = float(G + max(2, L // 2))
+        for index in range(12):
+            angle = math.radians(index * 30 - 90)
+            outer = long_reach if index % 2 == 0 else short_reach
+            line(inner * math.cos(angle), inner * math.sin(angle),
+                 outer * math.cos(angle), outer * math.sin(angle))
+    if style == "方框":
+        radius = max(2, reach)
+        poly([(-radius, -radius), (radius, -radius), (radius, radius), (-radius, radius)], closed=True)
+
+    return prims
+
+
+# ------------------------------------------------------------------ renderers
+def _emit(backend, prims, rgb, stroke_width, fill_expand, ox, oy, scale, skip_plain):
+    for prim in prims:
+        kind = prim[0]
+        if skip_plain and kind in ("plain_dot", "plain_fill"):
+            continue
+        if kind == "line":
+            _, x1, y1, x2, y2 = prim
+            backend.stroke([(ox + x1 * scale, oy + y1 * scale),
+                            (ox + x2 * scale, oy + y2 * scale)], False, rgb, stroke_width)
+        elif kind == "polyline":
+            points, closed = prim[1], prim[2]
+            backend.stroke([(ox + x * scale, oy + y * scale) for x, y in points], closed, rgb, stroke_width)
+        elif kind == "circle":
+            _, cx, cy, radius = prim
+            backend.circle(ox + cx * scale, oy + cy * scale, radius * scale, rgb, stroke_width)
+        elif kind in ("dot", "plain_dot"):
+            _, cx, cy, radius = prim
+            backend.fill_circle(ox + cx * scale, oy + cy * scale,
+                                radius * scale + fill_expand, rgb)
+        else:
+            backend.fill_poly([(ox + x * scale, oy + y * scale) for x, y in prim[1]], rgb, fill_expand * 2.0)
+
+
+def render_shape(backend, prims, color_rgb, thickness, outline, glow, opacity, ox, oy, scale=1.0):
+    """Draw one static crosshair: glow halo, ink outline, then the colour pass."""
+    key = backend.key
+    base = _mix(color_rgb, key, 1.0 - max(0.1, min(1.0, opacity / 100.0)))
+    stroke = max(1.0, thickness * scale)
+    border = max(0.0, outline * scale)
+    steps = max(0, int(glow))
+    for step in range(steps, 0, -1):
+        extra = step * 2.0 * scale
+        shade = _mix(base, key, 0.5 + 0.4 * step / (steps + 1))
+        _emit(backend, prims, shade, stroke + extra, extra / 2.0, ox, oy, scale, False)
+    if border > 0:
+        _emit(backend, prims, (0, 0, 0), stroke + border * 2.0, border, ox, oy, scale, True)
+    _emit(backend, prims, base, stroke, 0.0, ox, oy, scale, False)
+
+
+class _GdiBackend:
+    """Draws shape primitives with GDI pens and brushes."""
+
+    key = KEY_RGB
+
+    def __init__(self, hdc):
+        self.hdc = hdc
+
+    def stroke(self, points, closed, rgb, width):
+        pts = list(points)
+        if closed and len(pts) > 2:
+            pts.append(pts[0])
+        if len(pts) < 2:
+            return
+        width = max(1.0, float(width))
+        pen = GDI32.CreatePen(PS_SOLID, max(1, int(round(width))), _rgb_to_colorref(rgb))
+        old_pen = GDI32.SelectObject(self.hdc, pen)
+        array = (POINT * len(pts))(*[(int(round(x)), int(round(y))) for x, y in pts])
+        GDI32.Polyline(self.hdc, array, len(pts))
+        GDI32.SelectObject(self.hdc, old_pen)
+        GDI32.DeleteObject(pen)
+        if width >= 3:
+            radius = width / 2.0
+            for x, y in pts:
+                self.fill_circle(x, y, radius, rgb)
+
+    def circle(self, cx, cy, radius, rgb, width):
+        pen = GDI32.CreatePen(PS_SOLID, max(1, int(round(width))), _rgb_to_colorref(rgb))
+        old_pen = GDI32.SelectObject(self.hdc, pen)
+        left, top = int(round(cx - radius)), int(round(cy - radius))
+        right, bottom = max(left + 1, int(round(cx + radius))), max(top + 1, int(round(cy + radius)))
+        GDI32.Ellipse(self.hdc, left, top, right, bottom)
+        GDI32.SelectObject(self.hdc, old_pen)
+        GDI32.DeleteObject(pen)
+
+    def fill_circle(self, cx, cy, radius, rgb):
+        brush = GDI32.CreateSolidBrush(_rgb_to_colorref(rgb))
+        old_brush = GDI32.SelectObject(self.hdc, brush)
+        pen = GDI32.CreatePen(PS_NULL, 0, 0)
+        old_pen = GDI32.SelectObject(self.hdc, pen)
+        left, top = int(round(cx - radius)), int(round(cy - radius))
+        right, bottom = max(left + 1, int(round(cx + radius))), max(top + 1, int(round(cy + radius)))
+        GDI32.Ellipse(self.hdc, left, top, right, bottom)
+        GDI32.SelectObject(self.hdc, old_pen)
+        GDI32.SelectObject(self.hdc, old_brush)
+        GDI32.DeleteObject(pen)
+        GDI32.DeleteObject(brush)
+
+    def fill_poly(self, points, rgb, stroke_width=0.0):
+        if len(points) < 3:
+            return
+        brush = GDI32.CreateSolidBrush(_rgb_to_colorref(rgb))
+        old_brush = GDI32.SelectObject(self.hdc, brush)
+        if stroke_width >= 1:
+            pen = GDI32.CreatePen(PS_SOLID, int(round(stroke_width)), _rgb_to_colorref(rgb))
+        else:
+            pen = GDI32.CreatePen(PS_NULL, 0, 0)
+        old_pen = GDI32.SelectObject(self.hdc, pen)
+        array = (POINT * len(points))(*[(int(round(x)), int(round(y))) for x, y in points])
+        GDI32.Polygon(self.hdc, array, len(points))
+        GDI32.SelectObject(self.hdc, old_pen)
+        GDI32.SelectObject(self.hdc, old_brush)
+        GDI32.DeleteObject(pen)
+        GDI32.DeleteObject(brush)
+
+
+class _CanvasBackend:
+    """Draws the same primitives on a Tk canvas so previews match the overlay."""
+
+    def __init__(self, canvas, background_rgb, tag):
+        self.canvas = canvas
+        self.key = tuple(background_rgb)
+        self.tag = tag
+
+    def stroke(self, points, closed, rgb, width):
+        pts = list(points)
+        if closed and len(pts) > 2:
+            pts.append(pts[0])
+        if len(pts) < 2:
+            return
+        flat = [value for point in pts for value in point]
+        self.canvas.create_line(*flat, fill=_rgb_to_hex(rgb), width=max(1.0, float(width)),
+                                capstyle="round", joinstyle="round", tags=self.tag)
+
+    def circle(self, cx, cy, radius, rgb, width):
+        grow = max(1.0, float(width)) / 2.0
+        self.canvas.create_oval(cx - radius - grow, cy - radius - grow,
+                                cx + radius + grow, cy + radius + grow,
+                                outline=_rgb_to_hex(rgb), width=max(1.0, float(width)),
+                                tags=self.tag)
+
+    def fill_circle(self, cx, cy, radius, rgb):
+        self.canvas.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
+                                fill=_rgb_to_hex(rgb), outline="", width=0, tags=self.tag)
+
+    def fill_poly(self, points, rgb, stroke_width=0.0):
+        if len(points) < 3:
+            return
+        flat = [value for point in points for value in point]
+        if stroke_width >= 1:
+            self.canvas.create_polygon(*flat, fill=_rgb_to_hex(rgb), outline=_rgb_to_hex(rgb),
+                                       width=float(stroke_width), tags=self.tag)
+        else:
+            self.canvas.create_polygon(*flat, fill=_rgb_to_hex(rgb), outline="", width=0, tags=self.tag)
 
 
 class NativeOverlay:
@@ -261,134 +717,32 @@ class NativeOverlay:
             self.reposition()
             self.redraw()
 
-    @staticmethod
-    def _colorref(value: str, opacity: int) -> int:
-        try:
-            value = value.lstrip("#")
-            red, green, blue = int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
-        except (ValueError, IndexError):
-            red, green, blue = 0, 255, 102
-        scale = max(0.1, min(1.0, opacity / 100.0))
-        red = round(red * scale + 1 * (1 - scale))
-        green = round(green * scale + 1 * (1 - scale))
-        blue = round(blue * scale + 1 * (1 - scale))
-        return red | (green << 8) | (blue << 16)
-
-    @staticmethod
-    def _dim_color(color: int, factor: float) -> int:
-        factor = max(0.08, min(1.0, factor))
-        red = round((color & 0xFF) * factor)
-        green = round(((color >> 8) & 0xFF) * factor)
-        blue = round(((color >> 16) & 0xFF) * factor)
-        return red | (green << 8) | (blue << 16)
-
     def redraw(self):
         USER32.InvalidateRect(self.hwnd, None, True)
         USER32.UpdateWindow(self.hwnd)
 
     def _paint(self, hdc: wintypes.HDC):
-        settings = self.settings
         background = GDI32.CreateSolidBrush(0x010101)
         rect = wintypes.RECT(0, 0, OVERLAY_SIZE, OVERLAY_SIZE)
         USER32.FillRect(hdc, ctypes.byref(rect), background)
         GDI32.DeleteObject(background)
 
-        color = self._colorref(settings.get("color", "#00ff66"), int(settings.get("opacity", 100)))
-        thickness = max(1, int(settings.get("thickness", 2)))
-        length = max(1, int(settings.get("length", 18)))
-        gap = max(0, int(settings.get("gap", 7)))
-        outline = max(0, int(settings.get("outline", 2)))
-        dot = max(1, int(settings.get("dot", 4)))
-        style = settings.get("style", "十字")
-        cx = cy = OVERLAY_SIZE // 2
-        pulse = float(settings.get("_pulse", 1.0))
-        effect = bool(settings.get("effect", True))
-
-        def line(x1, y1, x2, y2):
-            if effect:
-                self._draw_line(hdc, x1, y1, x2, y2, self._dim_color(color, 0.18 + pulse * 0.12),
-                                thickness + 5 + round(pulse * 2))
-            if outline:
-                self._draw_line(hdc, x1, y1, x2, y2, 0x000000, thickness + outline * 2)
-            self._draw_line(hdc, x1, y1, x2, y2, color, thickness)
-
-        if style in ("十字", "十字 + 中心点"):
-            line(cx - gap - length, cy, cx - gap, cy)
-            line(cx + gap, cy, cx + gap + length, cy)
-            line(cx, cy - gap - length, cx, cy - gap)
-            line(cx, cy + gap, cx, cy + gap + length)
-        if style in ("十字 + 中心点", "中心点"):
-            self._draw_dot(hdc, cx, cy, dot, color, outline)
-        if style == "点":
-            self._draw_dot(hdc, cx, cy, dot, color, 0)
-        if style == "圆圈":
-            radius = max(2, length + gap)
-            if outline:
-                self._draw_ellipse(hdc, cx - radius, cy - radius, cx + radius, cy + radius, 0x000000, outline * 2)
-            self._draw_ellipse(hdc, cx - radius, cy - radius, cx + radius, cy + radius, color, thickness)
-        if style == "四角":
-            offset = gap + length
-            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-                x, y = cx + sx * offset, cy + sy * offset
-                line(x, y, x - sx * length, y)
-                line(x, y, x, y - sy * length)
-        if style == "环形十字":
-            radius = max(2, length + gap)
-            self._draw_ellipse(hdc, cx - radius, cy - radius, cx + radius, cy + radius, color, thickness)
-            arm = max(4, length // 2)
-            line(cx - radius - gap - arm, cy, cx - radius - gap, cy)
-            line(cx + radius + gap, cy, cx + radius + gap + arm, cy)
-            line(cx, cy - radius - gap - arm, cx, cy - radius - gap)
-            line(cx, cy + radius + gap, cx, cy + radius + gap + arm)
-        if style == "四点":
-            distance = gap + length // 2
-            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-                self._draw_dot(hdc, cx + sx * distance, cy + sy * distance, dot, color, outline)
-        if style == "三角":
-            top = (cx, cy - gap - length)
-            left = (cx - length, cy + gap + length // 2)
-            right = (cx + length, cy + gap + length // 2)
-            line(*top, *left)
-            line(*left, *right)
-            line(*right, *top)
-        if style == "花瓣":
-            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-                line(cx + sx * gap, cy + sy * gap,
-                     cx + sx * (gap + length), cy + sy * (gap + length))
-        if style == "星芒":
-            for sx, sy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
-                line(cx + sx * gap, cy + sy * gap,
-                     cx + sx * (gap + length), cy + sy * (gap + length))
-
-    @staticmethod
-    def _draw_line(hdc, x1, y1, x2, y2, color, width):
-        pen = GDI32.CreatePen(0, max(1, width), color)
-        old = GDI32.SelectObject(hdc, pen)
-        GDI32.MoveToEx(hdc, x1, y1, None)
-        GDI32.LineTo(hdc, x2, y2)
-        GDI32.SelectObject(hdc, old)
-        GDI32.DeleteObject(pen)
-
-    @staticmethod
-    def _draw_ellipse(hdc, left, top, right, bottom, color, width):
-        pen = GDI32.CreatePen(0, max(1, width), color)
-        old = GDI32.SelectObject(hdc, pen)
-        GDI32.Ellipse(hdc, left, top, right, bottom)
-        GDI32.SelectObject(hdc, old)
-        GDI32.DeleteObject(pen)
-
-    @staticmethod
-    def _draw_dot(hdc, cx, cy, diameter, color, outline):
-        radius = diameter / 2
-        brush = GDI32.CreateSolidBrush(color)
-        pen = GDI32.CreatePen(0, max(1, outline), 0x000000 if outline else color)
-        old_brush = GDI32.SelectObject(hdc, brush)
-        old_pen = GDI32.SelectObject(hdc, pen)
-        GDI32.Ellipse(hdc, round(cx - radius), round(cy - radius), round(cx + radius), round(cy + radius))
-        GDI32.SelectObject(hdc, old_pen)
-        GDI32.SelectObject(hdc, old_brush)
-        GDI32.DeleteObject(pen)
-        GDI32.DeleteObject(brush)
+        settings = self.settings
+        prims = build_shape(
+            settings.get("style", "十字"),
+            settings.get("length", 18),
+            settings.get("gap", 7),
+            settings.get("dot", 4),
+            settings.get("thickness", 2),
+        )
+        render_shape(
+            _GdiBackend(hdc), prims, _hex_to_rgb(settings.get("color", "#39f2a5")),
+            max(1, int(settings.get("thickness", 2))),
+            max(0, int(settings.get("outline", 2))),
+            max(0, int(settings.get("glow", 0))),
+            int(settings.get("opacity", 100)),
+            OVERLAY_SIZE // 2, OVERLAY_SIZE // 2, 1.0,
+        )
 
     def _window_proc(self, hwnd, message, wparam, lparam):
         if message == WM_NCHITTEST:
@@ -427,7 +781,7 @@ def _ensure_icon(path: Path) -> Path:
             if distance > 15:
                 pixels.extend((10, 15, 21, 0))
             elif abs(x - 15.5) <= 1.5 or abs(y - 15.5) <= 1.5:
-                pixels.extend((39, 217, 149, 255))
+                pixels.extend((255, 46, 147, 255))
             else:
                 pixels.extend((10, 15, 21, 255))
     png = b"\x89PNG\r\n\x1a\n"
@@ -443,24 +797,414 @@ def _ensure_icon(path: Path) -> Path:
     return path
 
 
+# ------------------------------------------------------------------ widgets
+def comic_button(parent, text, command, bg=YELLOW, fg=INK, size=10, padx=12, pady=6):
+    return tk.Button(
+        parent, text=text, command=command, bg=bg, fg=fg,
+        activebackground=CREAM, activeforeground=INK,
+        relief="flat", bd=0, highlightbackground=INK, highlightthickness=2,
+        font=(FONT_CJK, size, "bold"), padx=padx, pady=pady, cursor="hand2",
+        disabledforeground="#8A8199",
+    )
+
+
+def comic_label(parent, text, size=10, fg=INK, bg=CREAM, bold=True):
+    return tk.Label(parent, text=text, bg=bg, fg=fg,
+                    font=(FONT_CJK, size, "bold" if bold else "normal"))
+
+
+class ComicCard(tk.Frame):
+    """Cream panel with a thick ink border and a hard offset shadow."""
+
+    def __init__(self, parent, padding=12, bg=CREAM, **kwargs):
+        super().__init__(parent, bg=parent.cget("bg"), **kwargs)
+        self.shadow = tk.Frame(self, bg=INK)
+        self.body = tk.Frame(self, bg=bg, highlightbackground=INK, highlightthickness=3,
+                             bd=0, padx=padding, pady=padding)
+        self.shadow.grid(row=0, column=0, rowspan=2, columnspan=2, sticky="nsew")
+        self.body.grid(row=0, column=0, sticky="nsew")
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, minsize=5)
+        self.columnconfigure(1, minsize=5)
+
+
+class PresetGrid(tk.Frame):
+    """Grid of clickable crosshair cards with a live thumbnail."""
+
+    def __init__(self, parent, columns, on_pick):
+        super().__init__(parent, bg=CREAM)
+        self.columns = max(1, int(columns))
+        self.on_pick = on_pick
+        self.cards: dict[object, tuple[tk.Frame, tk.Label]] = {}
+
+    def clear(self):
+        for child in self.winfo_children():
+            child.destroy()
+        self.cards.clear()
+
+    def fill(self, items):
+        self.clear()
+        for index, (key, title, shape) in enumerate(items):
+            row, column = divmod(index, self.columns)
+            card = tk.Frame(self, bg=CREAM, highlightbackground=INK, highlightthickness=2,
+                            bd=0, cursor="hand2")
+            card.grid(row=row, column=column, padx=5, pady=5, sticky="nsew")
+            thumb = tk.Canvas(card, width=112, height=74, bg=STAGE_DARK,
+                              highlightthickness=0, bd=0)
+            thumb.pack(fill="x")
+            thumb.bind("<Configure>",
+                       lambda _event, canvas=thumb, values=shape: self._draw_thumb(canvas, values))
+            self._draw_thumb(thumb, shape)
+            label = tk.Label(card, text=title, bg=CREAM, fg=INK, anchor="center",
+                             justify="center", wraplength=118,
+                             font=(FONT_CJK, 9, "bold"))
+            label.pack(fill="x", padx=2, pady=(4, 5))
+            for widget in (card, thumb, label):
+                widget.bind("<Button-1>", lambda _event, picked=key: self.on_pick(picked))
+            self.cards[key] = (card, label)
+        for column in range(self.columns):
+            self.columnconfigure(column, weight=1)
+
+    def _draw_thumb(self, thumb, shape):
+        thumb.delete("all")
+        width = thumb.winfo_width() or int(thumb.cget("width"))
+        height = thumb.winfo_height() or int(thumb.cget("height"))
+        grid_color = _rgb_to_hex(_mix(_hex_to_rgb(PURPLE), _hex_to_rgb(STAGE_DARK), 0.82))
+        for x in range(0, width, 14):
+            thumb.create_line(x, 0, x, height, fill=grid_color)
+        for y in range(0, height, 14):
+            thumb.create_line(0, y, width, y, fill=grid_color)
+        prims = build_shape(shape["style"], shape["length"], shape["gap"], shape["dot"], shape["thickness"])
+        render_shape(_CanvasBackend(thumb, _hex_to_rgb(STAGE_DARK), "thumb"), prims,
+                     _hex_to_rgb(shape["color"]), shape["thickness"], shape["outline"],
+                     shape["glow"], shape["opacity"], width / 2, height / 2, 1.0)
+
+    def set_selected(self, key):
+        for card_key, (card, label) in self.cards.items():
+            active = card_key == key
+            card.configure(highlightbackground=PINK if active else INK,
+                           highlightthickness=3 if active else 2)
+            label.configure(fg=PINK if active else INK)
+
+
 class App:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("FPS 外置准星")
-        self.root.resizable(False, False)
-        self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+        self.root.title("FPS 外置准星 // 奶油电玩实验室")
+        self.root.configure(bg=CREAM_DEEP)
         self.monitors = _virtual_monitors()
         self.settings = self._load_settings()
-        self._applying_preset = False
+        self._applying_shape = False
+        self._ui_clock = 0.0
+        self._preview_scale = 2.0
+        self._selected_preset = self.settings.get("preset")
+        self._selected_custom = None
+        self._stage_bg = _hex_to_rgb(STAGE_SCENE)
         self.overlay = NativeOverlay(self.settings, self.monitors)
         self._build_ui()
         self._apply_visibility()
         self._setup_tray()
         self._ensure_shortcuts()
-        self._pulse_phase = 0.0
-        self.root.after(100, self._keep_overlay_topmost)
-        self.root.after(60, self._animate_effects)
+        self.root.after(500, self._keep_overlay_topmost)
+        self.root.after(60, self._animate_ui)
 
+    # ------------------------------------------------------------- settings
+    def _load_settings(self) -> dict:
+        defaults = dict(DEFAULT_SHAPE)
+        defaults.update({
+            "monitor": 0, "enabled": True, "preset": "霓虹经典",
+            "preview_bg": "scene", "custom_presets": [],
+        })
+        try:
+            values = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            values = {}
+        if not isinstance(values, dict):
+            values = {}
+
+        settings = dict(defaults)
+        settings.update(clean_shape(values))
+        settings["monitor"] = _clamp_int(values.get("monitor", 0), 0, len(self.monitors) - 1, 0)
+        settings["enabled"] = bool(values.get("enabled", True))
+        preset = values.get("preset")
+        settings["preset"] = preset if preset in PRESETS else "自定义"
+        mode = values.get("preview_bg")
+        settings["preview_bg"] = mode if mode in {key for key, _ in PREVIEW_MODES} else "scene"
+
+        customs = []
+        raw_customs = values.get("custom_presets")
+        if isinstance(raw_customs, list):
+            for item in raw_customs:
+                if not isinstance(item, dict):
+                    continue
+                entry = clean_shape(item)
+                name = str(item.get("name", "")).strip() or f"自定义 {len(customs) + 1}"
+                entry["name"] = name[:40]
+                customs.append(entry)
+        settings["custom_presets"] = customs
+        return settings
+
+    def _save_settings(self):
+        try:
+            saved = {key: value for key, value in self.settings.items() if not key.startswith("_")}
+            CONFIG_PATH.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _current_shape(self) -> dict:
+        return clean_shape({key: self.settings.get(key) for key in DEFAULT_SHAPE})
+
+    def _apply_shape(self, shape: dict):
+        self._applying_shape = True
+        try:
+            self.settings.update(shape)
+            self.style_var.set(shape["style"])
+            self.color_var.set(shape["color"])
+            self.color_label.configure(text=shape["color"], fg=shape["color"])
+            for key, scale in self.scales.items():
+                if key in shape:
+                    scale.set(int(shape[key]))
+        finally:
+            self._applying_shape = False
+
+    def _shape_from_ui(self) -> dict:
+        shape = {key: int(float(scale.get())) for key, scale in self.scales.items()}
+        shape["style"] = self.style_var.get()
+        shape["color"] = self.color_var.get()
+        return shape
+
+    def _changed(self):
+        """Persist widget values; a real difference turns the shape into a custom one."""
+        if self._applying_shape:
+            return
+        shape = self._shape_from_ui()
+        differs = any(self.settings.get(key) != value for key, value in shape.items())
+        self.settings.update(shape)
+        if differs:
+            self.settings["preset"] = "自定义"
+            self._selected_preset = None
+            self._selected_custom = None
+            self.preset_grid.set_selected(None)
+            self.custom_grid.set_selected(None)
+            self._update_custom_buttons()
+        self.overlay.redraw()
+        self._refresh_preview()
+        self._save_settings()
+
+    def _scale_changed(self, key: str):
+        self._changed()
+
+    def _set_color(self, value: str):
+        self.color_var.set(value)
+        self.color_label.configure(text=value, fg=value)
+        self._changed()
+
+    def _choose_color(self):
+        chosen = colorchooser.askcolor(color=self.color_var.get(), title="选择准星颜色")[1]
+        if chosen:
+            self._set_color(chosen)
+
+    def _monitor_changed(self, _event=None):
+        names = [monitor[4] for monitor in self.monitors]
+        if self.monitor_var.get() in names:
+            self.settings["monitor"] = names.index(self.monitor_var.get())
+            self.overlay.reposition()
+            self._save_settings()
+
+    # ------------------------------------------------------------- presets
+    def _pick_preset(self, name: str):
+        if name not in PRESETS:
+            return
+        self._apply_shape(clean_shape(PRESETS[name]))
+        self._changed()
+        self.settings["preset"] = name
+        self._selected_preset = name
+        self._selected_custom = None
+        self.preset_grid.set_selected(name)
+        self.custom_grid.set_selected(None)
+        self._update_custom_buttons()
+        self._save_settings()
+        self._status(f"已载入预置：{name}")
+
+    def _set_filter(self, name: str):
+        self._filter = name
+        for key, button in self.filter_buttons.items():
+            button.configure(bg=YELLOW if key == name else CREAM)
+        items = []
+        for preset_name, values in PRESETS.items():
+            if name == "全部" or values.get("category") == name:
+                items.append((preset_name, preset_name, clean_shape(values)))
+        self.preset_grid.fill(items)
+        self.preset_grid.set_selected(self._selected_preset)
+
+    # ------------------------------------------------------- custom library
+    def _custom_items(self):
+        return [(index, item["name"], item)
+                for index, item in enumerate(self.settings["custom_presets"])]
+
+    def _refresh_custom_grid(self):
+        self.custom_grid.fill(self._custom_items())
+        self.custom_grid.set_selected(self._selected_custom)
+        count = len(self.settings["custom_presets"])
+        self.custom_count_label.configure(text=f"已保存 {count} 个自定义准星 · 数量不限")
+        self._update_custom_buttons()
+
+    def _update_custom_buttons(self):
+        state = "normal" if self._selected_custom is not None else "disabled"
+        for button in self.custom_action_buttons:
+            button.configure(state=state)
+
+    def _unique_name(self, base: str) -> str:
+        names = {item["name"] for item in self.settings["custom_presets"]}
+        base = base.strip() or "自定义"
+        if base not in names:
+            return base
+        index = 2
+        while f"{base} ({index})" in names:
+            index += 1
+        return f"{base} ({index})"
+
+    def _valid_custom_index(self, index):
+        items = self.settings["custom_presets"]
+        if index is None or not (0 <= index < len(items)):
+            return None
+        return items[index]
+
+    def _save_custom_new(self):
+        items = self.settings["custom_presets"]
+        raw = self.custom_name_var.get().strip()
+        entry = self._current_shape()
+        entry["name"] = self._unique_name(raw or f"自定义 {len(items) + 1}")[:40]
+        items.append(entry)
+        self._selected_custom = len(items) - 1
+        self.custom_name_var.set("")
+        self._save_settings()
+        self._refresh_custom_grid()
+        self._status(f"已保存为新准星：{entry['name']}")
+
+    def _overwrite_custom(self):
+        index = self._selected_custom
+        item = self._valid_custom_index(index)
+        if item is None:
+            return
+        entry = self._current_shape()
+        entry["name"] = item["name"]
+        self.settings["custom_presets"][index] = entry
+        self._save_settings()
+        self._refresh_custom_grid()
+        self._status(f"已覆盖保存：{entry['name']}")
+
+    def _apply_custom(self, index=None):
+        if index is None:
+            index = self._selected_custom
+        item = self._valid_custom_index(index)
+        if item is None:
+            return
+        self._apply_shape(clean_shape(item))
+        self._changed()
+        self.settings["preset"] = "自定义"
+        self._selected_preset = None
+        self._selected_custom = index
+        self.preset_grid.set_selected(None)
+        self.custom_grid.set_selected(index)
+        self._update_custom_buttons()
+        self._save_settings()
+        self._status(f"已载入自定义准星：{item['name']}")
+
+    def _pick_custom(self, index):
+        self._selected_custom = index
+        self._apply_custom(index)
+
+    def _rename_custom(self):
+        index = self._selected_custom
+        item = self._valid_custom_index(index)
+        if item is None:
+            return
+        answer = simpledialog.askstring("重命名准星", "新的名称：", initialvalue=item["name"],
+                                       parent=self.root)
+        if not answer or not answer.strip():
+            return
+        new_name = answer.strip()[:40]
+        if new_name == item["name"]:
+            return
+        item["name"] = self._unique_name(new_name)
+        self._save_settings()
+        self._refresh_custom_grid()
+        self._status(f"已重命名为：{item['name']}")
+
+    def _duplicate_custom(self):
+        index = self._selected_custom
+        item = self._valid_custom_index(index)
+        if item is None:
+            return
+        entry = dict(item)
+        entry["name"] = self._unique_name(item["name"] + " 副本")
+        self.settings["custom_presets"].append(entry)
+        self._selected_custom = len(self.settings["custom_presets"]) - 1
+        self._save_settings()
+        self._refresh_custom_grid()
+        self._status(f"已复制：{entry['name']}")
+
+    def _delete_custom(self):
+        index = self._selected_custom
+        item = self._valid_custom_index(index)
+        if item is None:
+            return
+        if not messagebox.askyesno("删除准星", f"确定删除「{item['name']}」吗？", parent=self.root):
+            return
+        del self.settings["custom_presets"][index]
+        self._selected_custom = None
+        self._save_settings()
+        self._refresh_custom_grid()
+        self._status(f"已删除：{item['name']}")
+
+    def _status(self, message: str):
+        if hasattr(self, "status_label"):
+            self.status_label.configure(text=message)
+
+    # ---------------------------------------------------------- visibility
+    def _toggle(self):
+        self.settings["enabled"] = bool(self.enabled_var.get())
+        self._apply_visibility()
+        self._update_toggle_button()
+        self._save_settings()
+
+    def _toggle_button(self):
+        self.enabled_var.set(not self.enabled_var.get())
+        self._toggle()
+
+    def _update_toggle_button(self):
+        active = bool(self.enabled_var.get())
+        self.visible_button.configure(text="● 准星 ON" if active else "○ 准星 OFF",
+                                      bg=MINT if active else CREAM_DEEP)
+
+    def _apply_visibility(self):
+        self.overlay.set_visible(bool(self.enabled_var.get()))
+
+    def _reset(self):
+        shape = clean_shape(PRESETS["霓虹经典"])
+        shape["opacity"] = 100
+        self._apply_shape(shape)
+        self._changed()
+        self.settings["preset"] = "霓虹经典"
+        self._selected_preset = "霓虹经典"
+        self._selected_custom = None
+        self.enabled_var.set(True)
+        self._toggle()
+        self.preset_grid.set_selected("霓虹经典")
+        self.custom_grid.set_selected(None)
+        self._update_custom_buttons()
+        self._save_settings()
+        self._status("已恢复默认准星")
+
+    def _keep_overlay_topmost(self):
+        if self.enabled_var.get() and self.overlay.winfo_viewable():
+            USER32.SetWindowPos(self.overlay.winfo_id(), HWND_TOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        self.root.after(1000, self._keep_overlay_topmost)
+
+    # ---------------------------------------------------------------- tray
     def _setup_tray(self):
         self._tray_icon_path = _ensure_icon(Path(__file__).with_name("crosshair.ico"))
         self._tray_hicon = USER32.LoadImageW(
@@ -494,9 +1238,9 @@ class App:
     def _show_tray_menu(self):
         if getattr(self, "_tray_menu", None):
             self._tray_menu.destroy()
-        menu = tk.Menu(self.root, tearoff=0, bg="#111821", fg="#e6edf5",
-                       activebackground="#27d995", activeforeground="#08110f",
-                       borderwidth=0, relief="flat")
+        menu = tk.Menu(self.root, tearoff=0, bg=CREAM, fg=INK,
+                       activebackground=PINK, activeforeground=WHITE,
+                       borderwidth=0, relief="flat", font=(FONT_CJK, 9, "bold"))
         menu.add_command(label="显示设置", command=self.show_from_tray)
         menu.add_command(label="显示 / 隐藏准星", command=self._toggle_button)
         menu.add_separator()
@@ -543,359 +1287,416 @@ class App:
     def close(self):
         self._exit_app()
 
-    def _load_settings(self) -> dict:
-        defaults = {
-            "color": "#00ff66", "opacity": 100, "style": "十字",
-            "length": 18, "thickness": 2, "gap": 7, "outline": 2, "dot": 4,
-            "monitor": 0, "enabled": True, "preset": "霓虹经典", "effect": True,
-        }
-        try:
-            values = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            if isinstance(values, dict):
-                defaults.update(values)
-        except (OSError, ValueError):
-            pass
-        return defaults
-
-    def _preset_changed(self, name: str):
-        if name in PRESETS:
-            self._apply_preset(name)
-
-    def _apply_preset(self, name: str):
-        values = PRESETS[name]
-        self._applying_preset = True
-        self.settings.update(values)
-        self.settings["preset"] = name
-        self.preset_var.set(name)
-        self.style_var.set(values["style"])
-        self.color_var.set(values["color"])
-        self.color_label.configure(text=values["color"], fg=values["color"])
-        for key, scale in self.scales.items():
-            if key in values:
-                scale.set(values[key])
-        self._changed()
-        self._applying_preset = False
-
-    def _animate_effects(self):
-        self._pulse_phase = (self._pulse_phase + 0.16) % (math.pi * 2)
-        pulse = 0.5 + 0.5 * math.sin(self._pulse_phase)
-        self.settings["_pulse"] = pulse
-        if self.settings.get("effect", True):
-            self.overlay.redraw()
-            self._refresh_preview()
-        self.root.after(60, self._animate_effects)
-
-    def _save_settings(self):
-        try:
-            saved = {key: value for key, value in self.settings.items() if not key.startswith("_")}
-            CONFIG_PATH.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
-        except OSError:
-            pass
-
+    # ----------------------------------------------------------------- UI
     def _build_ui(self):
         root = self.root
-        root.geometry("620x760")
-        root.minsize(520, 520)
         root.resizable(True, True)
-        root.configure(bg="#090812")
-        style = ttk.Style(root)
-        style.theme_use("clam")
-        style.configure("Panel.TFrame", background="#111022")
-        style.configure("Title.TLabel", background="#111022", foreground="#ffe7a3",
-                        font=("Microsoft YaHei UI", 21, "bold"))
-        style.configure("Sub.TLabel", background="#111022", foreground="#8de8ff",
-                        font=("Microsoft YaHei UI", 9))
-        style.configure("Section.TLabel", background="#111022", foreground="#ff65d8",
-                        font=("Microsoft YaHei UI", 9, "bold"))
-        style.configure("Text.TLabel", background="#111022", foreground="#ffe7a3",
-                        font=("Microsoft YaHei UI", 9))
-        style.configure("Accent.TButton", background="#ff65d8", foreground="#180b20",
-                        borderwidth=0, padding=(14, 8), font=("Segoe UI", 9, "bold"))
-        style.map("Accent.TButton", background=[("active", "#ffe7a3")])
-        style.configure("Dark.TButton", background="#24203a", foreground="#ffe7a3",
-                        borderwidth=0, padding=(12, 8), font=("Segoe UI", 9))
-        style.map("Dark.TButton", background=[("active", "#38305a")])
-        style.configure("Dark.TCombobox", fieldbackground="#24203a", background="#24203a",
-                        foreground="#e6edf5", selectbackground="#27d995", selectforeground="#08110f")
-        style.map("Dark.TCombobox", fieldbackground=[("readonly", "#202b38"), ("!disabled", "#202b38")],
-                  foreground=[("readonly", "#e6edf5"), ("!disabled", "#e6edf5")],
-                  selectbackground=[("readonly", "#202b38")], selectforeground=[("readonly", "#e6edf5")])
-        style.configure("Glow.TCheckbutton", background="#111022", foreground="#ffe7a3",
-                        font=("Microsoft YaHei UI", 9, "bold"))
-        style.map("Glow.TCheckbutton", background=[("active", "#111821")],
-                  foreground=[("active", "#ff65d8")])
-        shell = ttk.Frame(root, style="Panel.TFrame")
+        root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+        # Keep the whole window inside the visible desktop: on Windows the taskbar
+        # and the title bar are not part of winfo_screenheight.
+        screen_width = root.winfo_screenwidth()
+        screen_height = root.winfo_screenheight()
+        width = max(880, min(1140, screen_width - 80))
+        height = max(540, min(860, screen_height - 140))
+        root.minsize(min(900, screen_width - 40), min(560, screen_height - 160))
+        offset_x = max(0, (screen_width - width) // 2)
+        offset_y = max(0, min(40, screen_height - height - 80))
+        root.geometry(f"{width}x{height}+{offset_x}+{offset_y}")
+
+        shell = tk.Frame(root, bg=CREAM_DEEP)
         shell.pack(fill="both", expand=True)
-        scroll_canvas = tk.Canvas(shell, bg="#111022", highlightthickness=0, bd=0)
-        scrollbar = ttk.Scrollbar(shell, orient="vertical", command=scroll_canvas.yview)
-        scroll_canvas.configure(yscrollcommand=scrollbar.set)
-        scroll_canvas.pack(side="left", fill="both", expand=True)
+        canvas = tk.Canvas(shell, bg=CREAM_DEEP, highlightthickness=0, bd=0)
+        scrollbar = tk.Scrollbar(shell, orient="vertical", command=canvas.yview,
+                                 bg=CREAM_DEEP, troughcolor=CREAM_DEEP, activebackground=PINK,
+                                 highlightthickness=0, bd=0, width=14)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
-        main = ttk.Frame(scroll_canvas, padding=22, style="Panel.TFrame")
-        content_window = scroll_canvas.create_window((0, 0), window=main, anchor="nw")
+        content = tk.Frame(canvas, bg=CREAM_DEEP, padx=18, pady=16)
+        content_window = canvas.create_window((0, 0), window=content, anchor="nw")
 
-        def update_scroll_region(_event=None):
-            scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all"))
+        def update_scroll(_event=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
 
-        def stretch_content(event):
-            scroll_canvas.itemconfigure(content_window, width=max(event.width, main.winfo_reqwidth()))
+        def stretch(event):
+            canvas.itemconfigure(content_window, width=max(event.width, content.winfo_reqwidth()))
 
-        main.bind("<Configure>", update_scroll_region)
-        scroll_canvas.bind("<Configure>", stretch_content)
+        content.bind("<Configure>", update_scroll)
+        canvas.bind("<Configure>", stretch)
+        canvas.bind_all("<MouseWheel>",
+                        lambda event: canvas.yview_scroll(-int(event.delta / 120), "units"))
 
-        def wheel_scroll(event):
-            scroll_canvas.yview_scroll(-int(event.delta / 120), "units")
+        self.header_canvas = tk.Canvas(content, height=128, bg=HEADER_BG,
+                                       highlightthickness=3, highlightbackground=INK, bd=0)
+        self.header_canvas.pack(fill="x")
+        self.header_canvas.bind("<Configure>", lambda _event: self._draw_header_static())
 
-        scroll_canvas.bind_all("<MouseWheel>", wheel_scroll)
-        main.columnconfigure(1, weight=1)
-        ttk.Label(main, text="✦ NEON ARCADE LAB // CROSSHAIR ✦", style="Section.TLabel").grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(main, text="FPS 外置准星", style="Title.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 0))
-        ttk.Label(main, text="漫画感瞄准实验室  ·  霓虹脉冲  ·  电竞显示层", style="Sub.TLabel").grid(row=2, column=0, columnspan=3, sticky="w", pady=(3, 18))
+        body = tk.Frame(content, bg=CREAM_DEEP)
+        body.pack(fill="both", expand=True, pady=(14, 0))
+        body.columnconfigure(0, weight=0, minsize=456)
+        body.columnconfigure(1, weight=1)
+        left = tk.Frame(body, bg=CREAM_DEEP, width=456)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
+        right = tk.Frame(body, bg=CREAM_DEEP)
+        right.grid(row=0, column=1, sticky="nsew")
 
-        preview = tk.Canvas(main, width=420, height=110, bg="#070611", highlightthickness=2,
-                            highlightbackground="#ff65d8", bd=0)
-        preview.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(0, 16))
-        preview.create_text(14, 14, text="LIVE PREVIEW // 60 FPS", anchor="nw", fill="#65ffe4", font=("Segoe UI", 8, "bold"))
-        self.preview_canvas = preview
-        preview.bind("<Configure>", lambda _event: self._refresh_preview())
+        self._build_stage(left)
+        self._build_controls(left)
+        self._build_tune(left)
+        self._build_library(right)
 
+        footer = tk.Frame(content, bg=CREAM_DEEP)
+        footer.pack(fill="x", pady=(16, 0))
+        comic_button(footer, "恢复默认", self._reset, bg=CREAM).pack(side="left")
+        comic_button(footer, "隐藏到托盘", self.hide_to_tray, bg=CREAM).pack(side="left", padx=8)
+        comic_button(footer, "退出程序", self._exit_app, bg=PINK, fg=WHITE).pack(side="left")
+        self.status_label = tk.Label(footer, text="就绪", bg=CREAM_DEEP, fg=INK,
+                                     font=(FONT_CJK, 9, "bold"), anchor="e")
+        self.status_label.pack(side="right")
+
+        note = tk.Label(
+            content,
+            text="准星窗口不激活、不拦截游戏输入；准星本体没有任何动效，界面里的光效只属于预览。独占全屏模式可能看不到外置层。",
+            bg=CREAM_DEEP, fg=INK, font=(FONT_CJK, 9), anchor="w", justify="left")
+        note.pack(fill="x", pady=(10, 0))
+
+        self._draw_header_static()
+        self._draw_stage_static()
+        self._refresh_custom_grid()
+        self._update_toggle_button()
+
+    def _build_stage(self, parent):
+        card = ComicCard(parent, padding=10)
+        card.pack(fill="x")
+        self.stage_canvas = tk.Canvas(card.body, width=428, height=300, bg=STAGE_SCENE,
+                                      highlightthickness=3, highlightbackground=INK, bd=0)
+        self.stage_canvas.pack(fill="x")
+        self.stage_canvas.bind("<Configure>", lambda _event: self._draw_stage_static())
+        row = tk.Frame(card.body, bg=CREAM)
+        row.pack(fill="x", pady=(8, 0))
+        comic_label(row, "预览背景", size=9).pack(side="left")
+        self.mode_buttons = {}
+        for key, title in PREVIEW_MODES:
+            button = comic_button(row, title, lambda picked=key: self._set_preview_bg(picked),
+                                  bg=CREAM, size=9, padx=10, pady=4)
+            button.pack(side="left", padx=(6, 0))
+            self.mode_buttons[key] = button
+        comic_label(row, "放大 2×", size=9, fg=PINK).pack(side="right")
+        self._update_mode_buttons()
+
+    def _build_controls(self, parent):
+        card = ComicCard(parent, padding=10)
+        card.pack(fill="x", pady=(12, 0))
+        row = tk.Frame(card.body, bg=CREAM)
+        row.pack(fill="x")
         self.enabled_var = tk.BooleanVar(value=bool(self.settings.get("enabled", True)))
-        self.visible_button = ttk.Button(main, text="●  准星已开启", style="Accent.TButton", command=self._toggle_button)
-        self.visible_button.grid(row=4, column=0, sticky="w", pady=(0, 14))
+        self.visible_button = comic_button(row, "● 准星 ON", self._toggle_button,
+                                           bg=MINT, size=11, padx=16, pady=8)
+        self.visible_button.pack(side="left")
+        monitor_box = tk.Frame(row, bg=CREAM)
+        monitor_box.pack(side="right")
+        comic_label(monitor_box, "显示器", size=9).pack(side="left", padx=(0, 6))
+        index = int(self.settings.get("monitor", 0))
+        self.monitor_var = tk.StringVar(value=self.monitors[index][4])
+        menu = tk.OptionMenu(monitor_box, self.monitor_var, *[monitor[4] for monitor in self.monitors],
+                             command=self._monitor_changed)
+        self._style_option_menu(menu)
+        menu.pack(side="left")
 
-        ttk.Label(main, text="PRESET // LOADOUT", style="Section.TLabel").grid(row=5, column=0, columnspan=3, sticky="w", pady=(0, 5))
-        self.preset_var = tk.StringVar(value=self.settings.get("preset", "霓虹经典"))
-        if self.preset_var.get() not in PRESETS:
-            self.preset_var.set("霓虹经典")
-        preset_box = self._dark_option_menu(main, self.preset_var, list(PRESETS) + ["自定义"], self._preset_changed)
-        preset_box.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(0, 14))
+    @staticmethod
+    def _style_option_menu(menu):
+        menu.configure(bg=CREAM, fg=INK, activebackground=YELLOW, activeforeground=INK,
+                       highlightbackground=INK, highlightthickness=2, relief="flat", bd=0,
+                       font=(FONT_CJK, 9, "bold"), anchor="w", padx=8, pady=4)
+        menu["menu"].configure(bg=CREAM, fg=INK, activebackground=PINK, activeforeground=WHITE,
+                               borderwidth=0, font=(FONT_CJK, 9, "bold"))
 
-        ttk.Label(main, text="DISPLAY", style="Section.TLabel").grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 5))
-        ttk.Label(main, text="显示器", style="Text.TLabel").grid(row=8, column=0, sticky="w", pady=4)
-        monitor_index = max(0, min(int(self.settings.get("monitor", 0)), len(self.monitors) - 1))
-        self.settings["monitor"] = monitor_index
-        self.monitor_var = tk.StringVar(value=self.monitors[monitor_index][4])
-        monitor_names = [m[4] for m in self.monitors]
-        monitor_box = self._dark_option_menu(main, self.monitor_var, monitor_names, self._monitor_changed)
-        monitor_box.grid(row=8, column=1, columnspan=2, sticky="ew", pady=4)
+    def _build_tune(self, parent):
+        card = ComicCard(parent, padding=12)
+        card.pack(fill="x", pady=(12, 0))
+        comic_label(card.body, "FINE TUNE // 精细调校", size=9, fg=PINK).pack(anchor="w", pady=(0, 8))
 
-        ttk.Label(main, text="准星样式", style="Text.TLabel").grid(row=9, column=0, sticky="w", pady=4)
+        style_row = tk.Frame(card.body, bg=CREAM)
+        style_row.pack(fill="x", pady=(0, 6))
+        comic_label(style_row, "准星样式", size=10).pack(side="left")
         self.style_var = tk.StringVar(value=self.settings.get("style", "十字"))
-        style_box = self._dark_option_menu(main, self.style_var,
-                                           STYLE_OPTIONS,
-                                           lambda _value=None: self._changed())
-        style_box.grid(row=9, column=1, columnspan=2, sticky="ew", pady=4)
+        style_menu = tk.OptionMenu(style_row, self.style_var, *STYLE_OPTIONS,
+                                   command=lambda _value=None: self._changed())
+        self._style_option_menu(style_menu)
+        style_menu.pack(side="right")
 
-        ttk.Label(main, text="颜色", style="Text.TLabel").grid(row=10, column=0, sticky="w", pady=4)
-        color_frame = ttk.Frame(main, style="Panel.TFrame")
-        color_frame.grid(row=10, column=1, columnspan=2, sticky="w", pady=4)
-        self.color_var = tk.StringVar(value=self.settings.get("color", "#00ff66"))
-        self.color_label = tk.Label(color_frame, text=self.color_var.get(),
-                                    bg="#111022", fg=self.color_var.get(),
-                                    font=("Microsoft YaHei UI", 9),
-                                    borderwidth=0, highlightthickness=0)
-        self.color_label.pack(side="left")
-        ttk.Button(color_frame, text="选择颜色", style="Dark.TButton", command=self._choose_color).pack(side="left", padx=(8, 0))
-        self.effect_var = tk.BooleanVar(value=bool(self.settings.get("effect", True)))
-        effect_box = ttk.Checkbutton(main, text="启用动态光效  //  NEON PULSE", style="Glow.TCheckbutton",
-                                     variable=self.effect_var, command=self._effect_changed)
-        effect_box.grid(row=11, column=0, columnspan=3, sticky="w", pady=(4, 10))
+        color_row = tk.Frame(card.body, bg=CREAM)
+        color_row.pack(fill="x", pady=(0, 8))
+        comic_label(color_row, "颜色", size=10).pack(side="left")
+        self.color_var = tk.StringVar(value=self.settings.get("color", "#39f2a5"))
+        self.color_label = tk.Label(color_row, text=self.color_var.get(), bg=CREAM,
+                                    fg=self.color_var.get(), font=(FONT_CJK, 9, "bold"))
+        self.color_label.pack(side="left", padx=(8, 0))
+        comic_button(color_row, "自选颜色", self._choose_color, bg=CREAM, size=9,
+                     padx=10, pady=3).pack(side="right")
+
+        swatches = tk.Frame(card.body, bg=CREAM)
+        swatches.pack(fill="x", pady=(0, 10))
+        for value in SWATCHES:
+            button = tk.Button(swatches, bg=value, relief="flat", bd=0, width=3, height=1,
+                               highlightbackground=INK, highlightthickness=2, cursor="hand2",
+                               command=lambda picked=value: self._set_color(picked))
+            button.pack(side="left", padx=(0, 5))
 
         self.scales: dict[str, tk.Scale] = {}
-        specs = [("length", "长度", 1, 80), ("thickness", "线宽", 1, 12),
-                 ("gap", "间隙", 0, 40), ("outline", "描边", 0, 8),
-                 ("dot", "中心点", 1, 20), ("opacity", "不透明度", 10, 100)]
-        for row, (key, label, low, high) in enumerate(specs, start=6):
-            actual_row = row + 6
-            ttk.Label(main, text=label, style="Text.TLabel").grid(row=actual_row, column=0, sticky="w")
-            scale = tk.Scale(main, from_=low, to=high, orient="horizontal", length=285,
-                             showvalue=True, resolution=1, command=lambda _value, k=key: self._scale_changed(k),
-                             bg="#111022", fg="#ffe7a3", troughcolor="#24203a", activebackground="#ff65d8",
-                             highlightthickness=0, bd=0, font=("Microsoft YaHei UI", 8))
+        specs = [("length", "长度", 1, 80), ("thickness", "线宽", 1, 12), ("gap", "间隙", 0, 40),
+                 ("outline", "描边", 0, 8), ("dot", "中心点", 1, 20), ("glow", "静态辉光", 0, 6),
+                 ("opacity", "不透明度", 10, 100)]
+        for key, title, low, high in specs:
+            row = tk.Frame(card.body, bg=CREAM)
+            row.pack(fill="x")
+            comic_label(row, title, size=10).pack(side="left")
+            scale = tk.Scale(row, from_=low, to=high, orient="horizontal", showvalue=True,
+                             resolution=1, command=lambda _value, k=key: self._scale_changed(k),
+                             bg=CREAM, fg=INK, troughcolor=CREAM_DEEP, activebackground=PINK,
+                             highlightthickness=0, bd=0, sliderrelief="flat", width=12, length=300,
+                             font=(FONT_CJK, 8, "bold"))
             scale.set(int(self.settings.get(key, low)))
-            scale.grid(row=actual_row, column=1, columnspan=2, sticky="ew")
+            scale.pack(side="right")
             self.scales[key] = scale
 
-        help_text = "准星窗口不会激活，也不会拦截游戏输入。独占全屏模式可能不显示外置层。"
-        ttk.Label(main, text=help_text, style="Sub.TLabel", justify="left").grid(row=19, column=0, columnspan=3, sticky="w", pady=(14, 12))
-        buttons = ttk.Frame(main)
-        buttons.configure(style="Panel.TFrame")
-        buttons.grid(row=20, column=0, columnspan=3, sticky="w")
-        ttk.Button(buttons, text="恢复默认", style="Dark.TButton", command=self._reset).pack(side="left")
-        ttk.Button(buttons, text="隐藏到托盘", style="Dark.TButton", command=self.hide_to_tray).pack(side="left", padx=8)
-        self._refresh_preview()
+    def _build_library(self, parent):
+        tabs = tk.Frame(parent, bg=CREAM_DEEP)
+        tabs.pack(fill="x")
+        self.tab_buttons = {}
+        for key, title in (("presets", "内置预置"), ("custom", "我的准星库")):
+            button = comic_button(tabs, title, lambda picked=key: self._show_tab(picked),
+                                  bg=CREAM, size=11, padx=16, pady=8)
+            button.pack(side="left", padx=(0, 8))
+            self.tab_buttons[key] = button
 
-    @staticmethod
-    def _dark_option_menu(parent, variable, values, command):
-        widget = tk.OptionMenu(parent, variable, *values, command=command)
-        widget.configure(bg="#24203a", fg="#ffe7a3", activebackground="#ff65d8",
-                         activeforeground="#180b20", highlightthickness=0, bd=0,
-                         relief="flat", anchor="w", font=("Microsoft YaHei UI", 9))
-        widget["menu"].configure(bg="#24203a", fg="#ffe7a3", activebackground="#ff65d8",
-                                  activeforeground="#180b20", borderwidth=0,
-                                  font=("Microsoft YaHei UI", 9))
-        return widget
+        self.presets_frame = tk.Frame(parent, bg=CREAM_DEEP)
+        self.custom_frame = tk.Frame(parent, bg=CREAM_DEEP)
 
-    @staticmethod
-    def _dim_hex(value: str, factor: float) -> str:
-        try:
-            value = value.lstrip("#")
-            rgb = [int(value[index:index + 2], 16) for index in (0, 2, 4)]
-        except (ValueError, IndexError):
-            rgb = [57, 242, 165]
-        return "#%02x%02x%02x" % tuple(max(1, min(255, round(channel * factor))) for channel in rgb)
+        filters = tk.Frame(self.presets_frame, bg=CREAM_DEEP)
+        filters.pack(fill="x", pady=(12, 6))
+        comic_label(filters, "筛选", size=9, bg=CREAM_DEEP).pack(side="left", padx=(0, 8))
+        self.filter_buttons = {}
+        for name in FILTERS:
+            button = comic_button(filters, name, lambda picked=name: self._set_filter(picked),
+                                  bg=CREAM, size=9, padx=10, pady=4)
+            button.pack(side="left", padx=(0, 6))
+            self.filter_buttons[name] = button
+        preset_card = ComicCard(self.presets_frame, padding=8)
+        preset_card.pack(fill="x")
+        self.preset_grid = PresetGrid(preset_card.body, columns=4, on_pick=self._pick_preset)
+        self.preset_grid.pack(fill="x")
 
-    def _scale_changed(self, key: str):
-        self.settings[key] = int(float(self.scales[key].get()))
-        self._changed()
+        bar = ComicCard(self.custom_frame, padding=10)
+        bar.pack(fill="x", pady=(12, 0))
+        entry_row = tk.Frame(bar.body, bg=CREAM)
+        entry_row.pack(fill="x")
+        comic_label(entry_row, "名称", size=10).pack(side="left")
+        self.custom_name_var = tk.StringVar()
+        entry = tk.Entry(entry_row, textvariable=self.custom_name_var, bg=WHITE, fg=INK,
+                         relief="flat", highlightbackground=INK, highlightthickness=2,
+                         font=(FONT_CJK, 10), width=18)
+        entry.pack(side="left", padx=(8, 8))
+        comic_button(entry_row, "＋ 保存为新准星", self._save_custom_new, bg=MINT,
+                     size=10).pack(side="left")
+        action_row = tk.Frame(bar.body, bg=CREAM)
+        action_row.pack(fill="x", pady=(8, 0))
+        self.custom_action_buttons = []
+        actions = [("载入", self._apply_custom, CYAN, INK), ("覆盖保存", self._overwrite_custom, YELLOW, INK),
+                   ("重命名", self._rename_custom, CREAM, INK), ("复制", self._duplicate_custom, CREAM, INK),
+                   ("删除", self._delete_custom, PINK, WHITE)]
+        for title, command, background, foreground in actions:
+            button = comic_button(action_row, title, command, bg=background, fg=foreground,
+                                  size=9, padx=10, pady=4)
+            button.pack(side="left", padx=(0, 6))
+            self.custom_action_buttons.append(button)
+        self.custom_count_label = comic_label(bar.body, "", size=9, fg=PINK)
+        self.custom_count_label.pack(anchor="w", pady=(8, 0))
 
-    def _changed(self):
-        self.settings["style"] = self.style_var.get()
-        self.settings["color"] = self.color_var.get()
-        self.settings["effect"] = self.effect_var.get()
-        if not self._applying_preset:
-            self.settings["preset"] = "自定义"
-            self.preset_var.set("自定义")
-        self.overlay.redraw()
-        self._refresh_preview()
+        custom_card = ComicCard(self.custom_frame, padding=8)
+        custom_card.pack(fill="x", pady=(10, 0))
+        self.custom_grid = PresetGrid(custom_card.body, columns=4, on_pick=self._pick_custom)
+        self.custom_grid.pack(fill="x")
+
+        self._show_tab("presets")
+        self._set_filter("全部")
+
+    def _show_tab(self, key: str):
+        self._tab = key
+        for name, frame in (("presets", self.presets_frame), ("custom", self.custom_frame)):
+            if name == key:
+                frame.pack(fill="x")
+            else:
+                frame.pack_forget()
+        for name, button in self.tab_buttons.items():
+            button.configure(bg=YELLOW if name == key else CREAM)
+
+    def _set_preview_bg(self, mode: str):
+        self.settings["preview_bg"] = mode
+        self._update_mode_buttons()
+        self._draw_stage_static()
         self._save_settings()
 
-    def _effect_changed(self):
-        self.settings["effect"] = self.effect_var.get()
-        self._save_settings()
-        self.overlay.redraw()
+    def _update_mode_buttons(self):
+        current = self.settings.get("preview_bg", "scene")
+        for key, button in self.mode_buttons.items():
+            button.configure(bg=YELLOW if key == current else CREAM)
+
+    # ------------------------------------------------------------- drawing
+    def _draw_header_static(self):
+        canvas = self.header_canvas
+        canvas.delete("stat")
+        width = max(320, canvas.winfo_width())
+        height = max(110, canvas.winfo_height())
+        for row in range(5):
+            for column in range(16):
+                x = width - 18 - column * 14 - (row % 2) * 7
+                y = 14 + row * 13
+                radius = max(0.8, 5.2 - column * 0.3)
+                if x > width - 8:
+                    continue
+                canvas.create_oval(x - radius, y - radius, x + radius, y + radius,
+                                   fill=PINK if (row + column) % 2 else PURPLE,
+                                   outline="", tags="stat")
+        canvas.create_text(30, 36, text="CROSSHAIR", anchor="w", font=(FONT_DISPLAY, 34),
+                           fill=PINK, tags="stat")
+        canvas.create_text(26, 32, text="CROSSHAIR", anchor="w", font=(FONT_DISPLAY, 34),
+                           fill=CREAM, tags="stat")
+        canvas.create_text(28, 70, text="奶油电玩 · 准星实验室", anchor="w",
+                           font=(FONT_CJK, 15, "bold"), fill=CYAN, tags="stat")
+        canvas.create_text(28, 96, text="外置准星 · 点击穿透 · 准星本体静止 · 界面光效自由发挥",
+                           anchor="w", font=(FONT_CJK, 9), fill=CREAM_DEEP, tags="stat")
+        canvas.create_rectangle(width - 150, 82, width - 22, 110, fill=YELLOW,
+                                outline=INK, width=2, tags="stat")
+        canvas.create_text(width - 86, 96, text="LIVE // 60", font=(FONT_DISPLAY, 12),
+                           fill=INK, tags="stat")
+        canvas.tag_raise("stat")
+
+    def _draw_header_dynamic(self):
+        canvas = self.header_canvas
+        canvas.delete("dyn")
+        width = max(320, canvas.winfo_width())
+        height = max(110, canvas.winfo_height())
+        background = _hex_to_rgb(HEADER_BG)
+        clock = self._ui_clock
+        for color, speed, offset in ((PINK, 1.0, 0.0), (CYAN, 0.7, 2.1), (YELLOW, 1.3, 4.2)):
+            x = ((clock * speed * 70 + offset * 150) % (width + 260)) - 130
+            shade = _rgb_to_hex(_mix(_hex_to_rgb(color), background, 0.74))
+            core = _rgb_to_hex(_mix(_hex_to_rgb(color), background, 0.5))
+            canvas.create_polygon(x, 0, x + 46, 0, x + 46 - 70, height, x - 70, height,
+                                  fill=shade, outline="", tags="dyn")
+            canvas.create_polygon(x + 17, 0, x + 26, 0, x + 26 - 70, height, x + 17 - 70, height,
+                                  fill=core, outline="", tags="dyn")
+        for index in range(7):
+            x = (index * 97 + 40) % max(1, width - 40) + 20
+            y = 16 + (index * 53) % max(1, height - 40)
+            level = 0.5 + 0.5 * math.sin(clock * 2 + index * 1.7)
+            size = int(6 + 10 * level)
+            shade = _rgb_to_hex(_mix((255, 255, 255), background, 0.25 + 0.5 * (1 - level)))
+            canvas.create_text(x, y, text="✦", font=(FONT_CJK, size), fill=shade, tags="dyn")
+        canvas.create_line(26, 114, width - 26, 114,
+                           fill=_rgb_to_hex(_mix(_hex_to_rgb(PURPLE), background, 0.5)),
+                           width=2, tags="dyn")
+        runner = 26 + ((clock * 90) % max(1, width - 90))
+        canvas.create_line(runner, 114, runner + 40, 114, fill=CYAN, width=3, tags="dyn")
+        canvas.tag_raise("stat")
+
+    def _draw_stage_static(self):
+        canvas = self.stage_canvas
+        canvas.delete("stat")
+        width = max(220, canvas.winfo_width())
+        height = max(160, canvas.winfo_height())
+        mode = self.settings.get("preview_bg", "scene")
+        background = {"scene": STAGE_SCENE, "dark": STAGE_DARK, "cream": CREAM}.get(mode, STAGE_SCENE)
+        canvas.configure(bg=background)
+        self._stage_bg = _hex_to_rgb(background)
+        if mode == "cream":
+            for row in range(int(height // 18) + 2):
+                for column in range(int(width // 18) + 2):
+                    x = column * 18 + (9 if row % 2 else 0)
+                    y = row * 18
+                    canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill=CREAM_DEEP,
+                                       outline="", tags="stat")
+            text_color = INK
+        else:
+            grid = _rgb_to_hex(_mix(_hex_to_rgb(PURPLE), self._stage_bg, 0.8))
+            for x in range(0, width, 28):
+                canvas.create_line(x, 0, x, height, fill=grid, tags="stat")
+            for y in range(0, height, 28):
+                canvas.create_line(0, y, width, y, fill=grid, tags="stat")
+            text_color = CREAM
+            if mode == "scene":
+                horizon = height * 0.66
+                canvas.create_line(0, horizon, width, horizon,
+                                   fill=_rgb_to_hex(_mix(_hex_to_rgb(CYAN), self._stage_bg, 0.55)),
+                                   width=2, tags="stat")
+                for index in range(16):
+                    angle = math.radians(index * 22.5 + 8)
+                    canvas.create_line(
+                        width / 2 + math.cos(angle) * width * 0.40,
+                        height / 2 + math.sin(angle) * height * 0.42,
+                        width / 2 + math.cos(angle) * width * 0.75,
+                        height / 2 + math.sin(angle) * height * 0.80,
+                        fill=_rgb_to_hex(_mix(_hex_to_rgb(PINK), self._stage_bg, 0.6)),
+                        width=2, tags="stat")
+        canvas.create_text(12, 10, text="LIVE PREVIEW // 准星静止 · 放大 2×", anchor="nw",
+                           font=(FONT_CJK, 9, "bold"), fill=text_color, tags="stat")
+        canvas.tag_raise("stat")
         self._refresh_preview()
+
+    def _draw_stage_dynamic(self):
+        canvas = self.stage_canvas
+        canvas.delete("dyn")
+        width = max(220, canvas.winfo_width())
+        height = max(160, canvas.winfo_height())
+        mode = self.settings.get("preview_bg", "scene")
+        strength = 0.55 if mode == "cream" else 0.34
+        scale = width / 428.0
+        clock = self._ui_clock
+        for color, speed_x, speed_y, phase in ((PINK, 0.9, 1.3, 0.0), (CYAN, 1.1, 0.8, 2.0),
+                                               (PURPLE, 0.6, 1.7, 4.0)):
+            cx = width * (0.5 + 0.34 * math.sin(clock * speed_x + phase))
+            cy = height * (0.5 + 0.30 * math.cos(clock * speed_y + phase * 1.7))
+            base = _hex_to_rgb(color)
+            for layer in range(5):
+                radius = (96 - layer * 16) * scale
+                amount = 1.0 - strength * (0.2 + layer * 0.17)
+                shade = _rgb_to_hex(_mix(base, self._stage_bg, amount))
+                canvas.create_oval(cx - radius, cy - radius * 0.8, cx + radius, cy + radius * 0.8,
+                                   fill=shade, outline="", tags="dyn")
+        canvas.tag_raise("stat")
+        canvas.tag_raise("crosshair")
 
     def _refresh_preview(self):
-        if not hasattr(self, "preview_canvas"):
+        if not hasattr(self, "stage_canvas"):
             return
-        canvas = self.preview_canvas
-        canvas.update_idletasks()
+        canvas = self.stage_canvas
         canvas.delete("crosshair")
-        cx = canvas.winfo_width() / 2
-        cy = canvas.winfo_height() / 2
-        color = self.settings.get("color", "#00ff66")
-        thickness = max(1, int(self.settings.get("thickness", 2)))
-        length = max(1, int(self.settings.get("length", 18)))
-        gap = max(0, int(self.settings.get("gap", 7)))
-        outline = max(0, int(self.settings.get("outline", 2)))
-        style = self.settings.get("style", "十字")
-        pulse = float(self.settings.get("_pulse", 1.0))
-        effect = bool(self.settings.get("effect", True))
+        width = canvas.winfo_width()
+        height = canvas.winfo_height()
+        if width <= 1 or height <= 1:
+            return
+        settings = self.settings
+        prims = build_shape(settings.get("style", "十字"), settings.get("length", 18),
+                            settings.get("gap", 7), settings.get("dot", 4),
+                            settings.get("thickness", 2))
+        render_shape(_CanvasBackend(canvas, self._stage_bg, "crosshair"), prims,
+                     _hex_to_rgb(settings.get("color", "#39f2a5")),
+                     max(1, int(settings.get("thickness", 2))),
+                     max(0, int(settings.get("outline", 2))),
+                     max(0, int(settings.get("glow", 0))),
+                     int(settings.get("opacity", 100)),
+                     width / 2, height / 2, self._preview_scale)
+        canvas.tag_raise("crosshair")
 
-        def line(x1, y1, x2, y2):
-            if effect:
-                canvas.create_line(x1, y1, x2, y2, fill=self._dim_hex(color, 0.18 + pulse * 0.12),
-                                   width=thickness + 5 + round(pulse * 2), tags="crosshair")
-            if outline:
-                canvas.create_line(x1, y1, x2, y2, fill="#000000",
-                                   width=thickness + outline * 2, tags="crosshair")
-            canvas.create_line(x1, y1, x2, y2, fill=color,
-                               width=thickness, tags="crosshair")
-
-        if style in ("十字", "十字 + 中心点"):
-            line(cx - gap - length, cy, cx - gap, cy)
-            line(cx + gap, cy, cx + gap + length, cy)
-            line(cx, cy - gap - length, cx, cy - gap)
-            line(cx, cy + gap, cx, cy + gap + length)
-        if style in ("十字 + 中心点", "中心点", "点"):
-            radius = max(1, int(self.settings.get("dot", 4))) / 2
-            canvas.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
-                               fill=color, outline=color, tags="crosshair")
-        if style == "圆圈":
-            radius = max(2, length + gap)
-            canvas.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
-                               outline=color, width=thickness, tags="crosshair")
-        if style == "四角":
-            offset = gap + length
-            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-                x, y = cx + sx * offset, cy + sy * offset
-                line(x, y, x - sx * length, y)
-                line(x, y, x, y - sy * length)
-        if style == "环形十字":
-            radius = max(2, length + gap)
-            canvas.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
-                               outline=color, width=thickness, tags="crosshair")
-            arm = max(4, length // 2)
-            line(cx - radius - gap - arm, cy, cx - radius - gap, cy)
-            line(cx + radius + gap, cy, cx + radius + gap + arm, cy)
-            line(cx, cy - radius - gap - arm, cx, cy - radius - gap)
-            line(cx, cy + radius + gap, cx, cy + radius + gap + arm)
-        if style == "四点":
-            distance = gap + length // 2
-            radius = max(1, int(self.settings.get("dot", 4))) / 2
-            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-                x, y = cx + sx * distance, cy + sy * distance
-                canvas.create_oval(x - radius, y - radius, x + radius, y + radius,
-                                   fill=color, outline=color, tags="crosshair")
-        if style == "三角":
-            top = (cx, cy - gap - length)
-            left = (cx - length, cy + gap + length // 2)
-            right = (cx + length, cy + gap + length // 2)
-            line(*top, *left)
-            line(*left, *right)
-            line(*right, *top)
-        if style == "花瓣":
-            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-                line(cx + sx * gap, cy + sy * gap,
-                     cx + sx * (gap + length), cy + sy * (gap + length))
-        if style == "星芒":
-            for sx, sy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
-                line(cx + sx * gap, cy + sy * gap,
-                     cx + sx * (gap + length), cy + sy * (gap + length))
-
-    def _choose_color(self):
-        chosen = colorchooser.askcolor(color=self.color_var.get(), title="选择准星颜色")[1]
-        if chosen:
-            self.color_var.set(chosen)
-            self.color_label.configure(text=chosen, fg=chosen)
-            self._changed()
-
-    def _monitor_changed(self, _event=None):
-        self.settings["monitor"] = [m[4] for m in self.monitors].index(self.monitor_var.get())
-        self.overlay.reposition()
-        self._save_settings()
-
-    def _toggle(self):
-        self.settings["enabled"] = self.enabled_var.get()
-        self._apply_visibility()
-        self.visible_button.configure(
-            text="●  准星已开启" if self.enabled_var.get() else "○  准星已隐藏",
-            style="Accent.TButton" if self.enabled_var.get() else "Dark.TButton")
-        self._save_settings()
-
-    def _toggle_button(self):
-        self.enabled_var.set(not self.enabled_var.get())
-        self._toggle()
-
-    def _apply_visibility(self):
-        self.overlay.set_visible(bool(self.enabled_var.get()))
-
-    def _reset(self):
-        defaults = PRESETS["霓虹经典"].copy()
-        defaults.update({"opacity": 100, "enabled": True, "effect": True})
-        self.settings.update(defaults)
-        self.enabled_var.set(True)
-        self.effect_var.set(True)
-        self.preset_var.set("霓虹经典")
-        self.style_var.set(defaults["style"])
-        self.color_var.set(defaults["color"])
-        self.color_label.configure(text=defaults["color"], fg=defaults["color"])
-        for key, scale in self.scales.items():
-            scale.set(defaults[key])
-        self._changed()
-        self.settings["preset"] = "霓虹经典"
-        self.preset_var.set("霓虹经典")
-        self._save_settings()
-        self._apply_visibility()
-        self._toggle()
-
-    def _keep_overlay_topmost(self):
-        if self.enabled_var.get() and self.overlay.winfo_viewable():
-            hwnd = self.overlay.winfo_id()
-            USER32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
-        self.root.after(1000, self._keep_overlay_topmost)
+    def _animate_ui(self):
+        self._ui_clock += 0.06
+        try:
+            self._draw_header_dynamic()
+            self._draw_stage_dynamic()
+        except tk.TclError:
+            return
+        self.root.after(60, self._animate_ui)
 
     def run(self):
         self.root.mainloop()
@@ -906,4 +1707,6 @@ if __name__ == "__main__":
         App().run()
     except tk.TclError as exc:
         messagebox.showerror("FPS 外置准星", f"无法启动图形界面：{exc}")
+
+
 
