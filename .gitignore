@@ -1,5 +1,6 @@
 __pycache__/
 *.py[cod]
+!_internal/**/*.pyd
 *$py.class
 pythonw.path
 .build-venv/
