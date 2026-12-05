@@ -1653,9 +1653,9 @@ class App:
             if message == WM_TRAY:
                 event = lparam & 0xFFFF
                 if event == WM_RBUTTONUP:
-                    self._show_tray_menu()
+                    self.root.after_idle(self._show_tray_menu)
                 elif event == WM_LBUTTONDBLCLK:
-                    self.show_from_tray()
+                    self.root.after_idle(self.show_from_tray)
                 return 0
             return USER32.CallWindowProcW(self._tray_old_proc, hwnd, message, wparam, lparam)
 
@@ -1668,12 +1668,25 @@ class App:
         menu = tk.Menu(self.root, tearoff=0, bg=CREAM, fg=INK,
                        activebackground=PINK, activeforeground=WHITE,
                        borderwidth=0, relief="flat", font=(FONT_CJK, 9, "bold"))
-        menu.add_command(label="显示设置", command=self.show_from_tray)
-        menu.add_command(label="显示 / 隐藏准星", command=self._toggle_button)
+        menu.add_command(label="显示设置",
+                         command=lambda: self._queue_tray_action(self.show_from_tray))
+        menu.add_command(label="显示 / 隐藏准星",
+                         command=lambda: self._queue_tray_action(self._toggle_button))
         menu.add_separator()
-        menu.add_command(label="退出程序", command=self._exit_app)
+        menu.add_command(label="退出程序",
+                         command=lambda: self._queue_tray_action(self._exit_app))
         self._tray_menu = menu
-        menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        try:
+            menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        except tk.TclError:
+            if not self._shutting_down:
+                raise
+
+    def _queue_tray_action(self, action):
+        """Close the blocking popup loop before running any Tk action."""
+        if getattr(self, "_tray_menu", None):
+            self._tray_menu.unpost()
+        self.root.after_idle(action)
 
     def show_from_tray(self):
         self.root.deiconify()
@@ -1827,12 +1840,12 @@ class App:
         self._flush_changes()
         self._shutting_down = True
         self._cancel_animation()
-        if self._ui_poll_job is not None:
+        for job in self.root.tk.splitlist(self.root.tk.call("after", "info")):
             try:
-                self.root.after_cancel(self._ui_poll_job)
+                self.root.after_cancel(job)
             except tk.TclError:
                 pass
-            self._ui_poll_job = None
+        self._ui_poll_job = None
         self._save_settings()
         self._remove_tray()
         self.overlay.destroy()
