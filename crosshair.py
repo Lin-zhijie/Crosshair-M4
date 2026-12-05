@@ -1673,8 +1673,7 @@ class App:
         menu.add_command(label="显示 / 隐藏准星",
                          command=lambda: self._queue_tray_action(self._toggle_button))
         menu.add_separator()
-        menu.add_command(label="退出程序",
-                         command=lambda: self._queue_tray_action(self._exit_app))
+        menu.add_command(label="退出程序", command=self._exit_app)
         self._tray_menu = menu
         try:
             menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
@@ -1847,9 +1846,10 @@ class App:
                 pass
         self._ui_poll_job = None
         self._save_settings()
+        self.root.withdraw()
         self._remove_tray()
         self.overlay.destroy()
-        self.root.destroy()
+        os._exit(0)
 
     def close(self):
         self._exit_app()
