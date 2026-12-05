@@ -151,6 +151,8 @@ SHELL32.SHGetSpecialFolderPathW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctyp
 SHELL32.SHGetSpecialFolderPathW.restype = wintypes.BOOL
 SHELL32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
 SHELL32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
+SHELL32.SHChangeNotify.argtypes = [wintypes.LONG, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p]
+SHELL32.SHChangeNotify.restype = None
 USER32.DestroyIcon.argtypes = [wintypes.HICON]
 USER32.DestroyIcon.restype = wintypes.BOOL
 USER32.SetProcessDPIAware.argtypes = []
@@ -218,6 +220,13 @@ CONFIG_PATH = Path(__file__).with_name("crosshair_settings.json")
 # Python install that is IDLE - and the taskbar button then shows IDLE's name
 # and icon instead of this program's.
 APP_USER_MODEL_ID = "LinZhijie.Crosshair-M4"
+
+SHORTCUT_TOOL = Path(__file__).with_name("tools") / "shortcut_tool.exe"
+SHCNE_UPDATEITEM = 0x00002000
+SHCNE_ASSOCCHANGED = 0x08000000
+SHCNF_IDLIST = 0x0000
+SHCNF_PATHW = 0x0005
+SHCNF_FLUSH = 0x1000
 
 try:
     SHELL32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
@@ -490,6 +499,34 @@ def _apply_window_icons(root: tk.Misc, icon_path: Path) -> None:
             continue
         USER32.SendMessageW(hwnd, WM_SETICON, kind, icon)
         USER32.SetClassLongPtrW(hwnd, class_index, icon)
+
+
+def _run_shortcut_tool(*args: str) -> str | None:
+    """Run tools/shortcut_tool.exe and return its stdout, or None when it fails."""
+    if not SHORTCUT_TOOL.exists():
+        return None
+    try:
+        result = subprocess.run([str(SHORTCUT_TOOL), *args], capture_output=True, text=True,
+                                timeout=15, creationflags=0x08000000)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _pinned_folder() -> Path:
+    return (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Internet Explorer"
+            / "Quick Launch" / "User Pinned" / "TaskBar")
+
+
+def _notify_shell_change(path: Path) -> None:
+    """Ask the shell to re-read a shortcut so the taskbar picks up the new icon."""
+    try:
+        SHELL32.SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, str(path), None)
+        # The taskbar keeps its own copy of a pinned entry and only rebuilds it
+        # when the shell reports an association change.
+        SHELL32.SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None)
+    except (AttributeError, OSError):
+        pass
 
 
 # ------------------------------------------------------------------ geometry
@@ -1124,6 +1161,7 @@ class App:
         self._preview_scale = 2.0
         self._selected_preset = self.settings.get("preset")
         self._selected_custom = None
+        self._pinned_fingerprint = None
         self._stage_bg = _hex_to_rgb(STAGE_SCENE)
         self.overlay = NativeOverlay(self.settings, self.monitors)
         self._build_ui()
@@ -1131,6 +1169,7 @@ class App:
         self._setup_tray()
         self._write_python_path()
         self._ensure_shortcuts()
+        self._fix_taskbar_shortcuts(force=True)
         self.root.after(300, lambda: _apply_window_icons(self.root, self._tray_icon_path))
         self.root.after(300, self._keep_settings_window_normal)
         self.root.after(500, self._keep_overlay_topmost)
@@ -1493,6 +1532,7 @@ class App:
         self.root.lift()
         self.root.focus_force()
         self._keep_settings_window_normal()
+        self._fix_taskbar_shortcuts()
 
     def hide_to_tray(self):
         self._save_settings()
@@ -1549,6 +1589,70 @@ class App:
             programs = (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows"
                         / "Start Menu" / "Programs")
         return [programs / "Crosshair-M4.lnk", desktop / "Crosshair-M4.lnk"]
+
+    def _shortcut_info(self, link: Path) -> dict | None:
+        output = _run_shortcut_tool("info", str(link))
+        if output is None:
+            return None
+        lines = output.splitlines()
+        while len(lines) < 5:
+            lines.append("")
+        return {"target": lines[0], "arguments": lines[1], "workdir": lines[2],
+                "icon": lines[3], "app_id": lines[4]}
+
+    def _fix_taskbar_shortcuts(self, force: bool = False) -> None:
+        """Keep the pinned taskbar entry on the launcher and give it our icon.
+
+        Pinning a running window makes Windows write a shortcut to the
+        interpreter (pythonw.exe) with no icon at all, which is why the pinned
+        button then shows the Python icon. Such a shortcut is repointed at
+        Crosshair-M4.exe, given crosshair.ico and tagged with our
+        AppUserModelID; our own shortcuts get the same tag so a pinned button
+        and the running window stay one button.
+        """
+        if not SHORTCUT_TOOL.exists():
+            return
+        folder = _pinned_folder()
+        try:
+            links = sorted(folder.glob("*.lnk"))
+            fingerprint = tuple((link.name, link.stat().st_mtime_ns, link.stat().st_size)
+                                for link in links)
+        except OSError:
+            return
+        if not force and fingerprint == self._pinned_fingerprint:
+            return
+        self._pinned_fingerprint = fingerprint
+
+        for link in self._shortcut_links():
+            if link.exists():
+                _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID)
+
+        launcher, arguments, working_dir = self._launcher_target()
+        icon = str(self._tray_icon_path)
+        interpreters = {"pythonw.exe", "python.exe"}
+        for link in links:
+            if link.name.lower() == "crosshair-m4.lnk":
+                _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID)
+                continue
+            info = self._shortcut_info(link)
+            if info is None:
+                continue
+            if Path(info["target"]).name.lower() not in interpreters:
+                continue
+            if info["app_id"] not in ("", APP_USER_MODEL_ID):
+                continue
+            text = f'{info["arguments"]} {info["workdir"]} {info["icon"]}'.lower()
+            if "idlelib" in text or "idle" in link.name.lower():
+                continue
+            arguments_text = info["arguments"].strip().lower()
+            if arguments_text and "crosshair" not in arguments_text:
+                continue
+            if _run_shortcut_tool("retarget", str(link), str(launcher), arguments or "",
+                                  str(working_dir), icon) is None:
+                continue
+            _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID)
+            _notify_shell_change(link)
+            self._status("已修正任务栏固定项的图标")
 
     @staticmethod
     def _pin_to_taskbar(link: Path) -> bool:
@@ -1666,6 +1770,7 @@ class App:
         root = self.root
         root.resizable(True, True)
         root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+        root.bind("<FocusIn>", lambda _event: self._fix_taskbar_shortcuts())
         # Provisional geometry so the window does not flash at a random size;
         # _place_default_window measures the real frame and corrects it.
         work_left, work_top, work_right, work_bottom = _work_area()

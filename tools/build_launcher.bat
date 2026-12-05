@@ -14,6 +14,9 @@ pushd "%~dp0.."
 set "RESULT=%ERRORLEVEL%"
 popd
 if not "%RESULT%"=="0" exit /b %RESULT%
-echo 已生成 "Crosshair-M4.exe"
+"%CSC%" /nologo /target:exe /optimize+ /out:"tools\shortcut_tool.exe" tools\shortcut_tool.cs
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" exit /b %RESULT%
+echo 已生成 "Crosshair-M4.exe" 与 "tools\shortcut_tool.exe"
 exit /b 0
 
