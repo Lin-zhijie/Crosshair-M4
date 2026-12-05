@@ -1,0 +1,14 @@
+{
+  "color": "#39f2a5",
+  "opacity": 100,
+  "style": "十字",
+  "length": 18,
+  "thickness": 2,
+  "gap": 7,
+  "outline": 2,
+  "dot": 4,
+  "monitor": 0,
+  "enabled": true,
+  "preset": "霓虹经典",
+  "effect": true
+}
