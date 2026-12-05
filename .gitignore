@@ -2,4 +2,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 pythonw.path
+.build-venv/
+build/
+build-onedir/
+dist/
+dist-onedir/
 

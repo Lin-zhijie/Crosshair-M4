@@ -12,7 +12,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Windows-11-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 11">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-FFD93B?style=for-the-badge&logo=python&logoColor=17102B" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/Standalone-EXE-FFD93B?style=for-the-badge" alt="Standalone EXE">
   <img src="https://img.shields.io/badge/Presets-29-FF2E93?style=for-the-badge" alt="29 个内置预置">
   <img src="https://img.shields.io/badge/Styles-27-8B5CFF?style=for-the-badge" alt="27 种准星样式">
   <img src="https://img.shields.io/badge/Custom-Unlimited-1FE6A0?style=for-the-badge&logoColor=17102B" alt="自定义准星不限数量">
@@ -25,14 +25,18 @@
 
 ## 🚀 三步开玩
 
-1. **下载** —— 点右上角绿色 `Code` → `Download ZIP`，解压到任意文件夹（或直接 [点此下载](https://github.com/Lin-zhijie/Crosshair-M4/archive/refs/heads/master.zip)）
+1. **下载** —— 下载发布包并完整解压，保留 `Crosshair-M4.exe` 与 `_internal` 文件夹
 2. **双击** —— 运行文件夹里的 `Crosshair-M4.exe`
 3. **开打** —— 屏幕中央立刻出现准星，设置窗口里随便挑、随便调
 
-> 💡 电脑里需要有 **Python 3.10 或更高版本**，不用 pip 装任何东西。
+> 💡 发布版是独立 Windows 程序，不要求安装 Python。`_internal` 是程序运行库，不能删除或单独移动。
 
 - 关掉设置窗口不会退出，准星继续在；右下角托盘图标可以随时把设置窗口叫回来
 - 想彻底退出：托盘图标右键 → **退出程序**
+
+### 固定到任务栏
+
+程序会自动维护带正确应用图标和 AppUserModelID 的开始菜单入口。在开始菜单搜索 `Crosshair-M4`，右键选择“固定到任务栏”即可。旧版本如果留下过名为 `Python` 的任务栏按钮，请右键选择“从任务栏取消固定”，然后重新固定一次 `Crosshair-M4`。
 
 ---
 
@@ -98,6 +102,16 @@
 - 独占全屏游戏可能看不到准星，换成 **无边框窗口** 模式通常就正常了
 - 部分竞技游戏或赛事禁止外置准星，使用前先看规则
 - 在 Windows 11 上实测，其他系统版本未验证
+
+## 🛠️ 从源码构建
+
+开发运行仍可使用 `crosshair.pyw`。生成独立发布版时运行：
+
+```bat
+tools\build_launcher.bat
+```
+
+构建脚本会创建隔离环境、生成快捷方式辅助程序与独立 EXE，并更新根目录的 `Crosshair-M4.exe` 和 `_internal`。
 
 <div align="center">
 <sub>Crosshair-M4 · 奶油电玩实验室</sub>

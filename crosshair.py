@@ -8,16 +8,19 @@ window only.
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import math
 import os
+import queue
 import re
 import struct
 import subprocess
 import sys
 import threading
 import tkinter as tk
+import uuid
 import zlib
 from ctypes import wintypes
 from pathlib import Path
@@ -55,8 +58,6 @@ USER32.DestroyWindow.restype = wintypes.BOOL
 USER32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 USER32.ShowWindow.restype = wintypes.BOOL
 USER32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.BOOL]
-USER32.UpdateWindow.argtypes = [wintypes.HWND]
-USER32.UpdateWindow.restype = wintypes.BOOL
 USER32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                 ctypes.c_int, ctypes.c_int, wintypes.UINT]
 USER32.SetWindowPos.restype = wintypes.BOOL
@@ -90,6 +91,31 @@ DWMAPI.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c
 DWMAPI.DwmGetWindowAttribute.restype = ctypes.c_long
 
 WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+
+class PROPERTYKEY(ctypes.Structure):
+    _fields_ = [("fmtid", ctypes.c_ubyte * 16), ("pid", wintypes.DWORD)]
+
+
+class _PROPVARIANT_VALUE(ctypes.Union):
+    _fields_ = [("pwszVal", ctypes.c_void_p), ("pointerValue", ctypes.c_void_p)]
+
+
+class PROPVARIANT(ctypes.Structure):
+    _anonymous_ = ("value",)
+    _fields_ = [
+        ("vt", ctypes.c_ushort),
+        ("wReserved1", ctypes.c_ushort),
+        ("wReserved2", ctypes.c_ushort),
+        ("wReserved3", ctypes.c_ushort),
+        ("value", _PROPVARIANT_VALUE),
+    ]
+
+
+IPropertyStore_SetValue = ctypes.WINFUNCTYPE(
+    ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(PROPVARIANT))
+IPropertyStore_Commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)
+IPropertyStore_Release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
 
 
 class WNDCLASSEXW(ctypes.Structure):
@@ -152,15 +178,9 @@ SHELL32.SHGetSpecialFolderPathW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctyp
 SHELL32.SHGetSpecialFolderPathW.restype = wintypes.BOOL
 SHELL32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
 SHELL32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
-SHELL32.SHChangeNotify.argtypes = [wintypes.LONG, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p]
-SHELL32.SHChangeNotify.restype = None
-KERNEL32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                                 wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-KERNEL32.CreateFileW.restype = wintypes.HANDLE
-KERNEL32.ReadDirectoryChangesW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL,
-                                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
-                                          ctypes.c_void_p]
-KERNEL32.ReadDirectoryChangesW.restype = wintypes.BOOL
+SHELL32.SHGetPropertyStoreForWindow.argtypes = [
+    wintypes.HWND, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+SHELL32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
 USER32.DestroyIcon.argtypes = [wintypes.HICON]
 USER32.DestroyIcon.restype = wintypes.BOOL
 USER32.SetProcessDPIAware.argtypes = []
@@ -200,6 +220,7 @@ LR_LOADFROMFILE = 0x00000010
 LR_DEFAULTSIZE = 0x00000040
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 HWND_TOPMOST = -1
@@ -221,30 +242,17 @@ CSIDL_DESKTOP = 0x0010
 KEY_RGB = (1, 1, 1)
 KEY_HEX = "#010101"
 OVERLAY_SIZE = 400
-CONFIG_PATH = Path(__file__).with_name("crosshair_settings.json")
+APP_DIR = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+           else Path(__file__).resolve().parent)
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+CONFIG_PATH = APP_DIR / "crosshair_settings.json"
 
-# Without an explicit AppUserModelID Windows matches the pythonw.exe process
-# against whichever Start menu shortcut points at the same interpreter - on a
-# Python install that is IDLE - and the taskbar button then shows IDLE's name
-# and icon instead of this program's.
+# The frozen build owns its taskbar window directly. The same explicit ID is
+# written to the process, top-level window and Start menu shortcut so Windows
+# groups all three as Crosshair-M4.
 APP_USER_MODEL_ID = "LinZhijie.Crosshair-M4"
 
-SHORTCUT_TOOL = Path(__file__).with_name("tools") / "shortcut_tool.exe"
-SHCNE_UPDATEITEM = 0x00002000
-SHCNE_ASSOCCHANGED = 0x08000000
-SHCNF_IDLIST = 0x0000
-SHCNF_PATHW = 0x0005
-SHCNF_FLUSH = 0x1000
-
-FILE_LIST_DIRECTORY = 0x0001
-FILE_SHARE_READ = 0x00000001
-FILE_SHARE_WRITE = 0x00000002
-FILE_SHARE_DELETE = 0x00000004
-OPEN_EXISTING = 3
-FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
-FILE_NOTIFY_CHANGE_FILE_NAME = 0x00000001
-FILE_NOTIFY_CHANGE_SIZE = 0x00000008
-FILE_NOTIFY_CHANGE_LAST_WRITE = 0x00000010
+SHORTCUT_TOOL = RESOURCE_DIR / "tools" / "shortcut_tool.exe"
 
 try:
     SHELL32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
@@ -259,24 +267,9 @@ WINDOW_ASPECT = (16, 9)
 WINDOW_MAX_WIDTH = 1600
 WINDOW_MIN_WIDTH = 960
 WINDOW_MARGIN = 24
-
-# Pinning is done from PowerShell because wscript reads .vbs files as ANSI and
-# would mangle the Chinese verb names on a Chinese Windows install.
-_PIN_SCRIPT = (
-    "$ErrorActionPreference='SilentlyContinue';"
-    "$path=$env:CROSSHAIR_LNK;"
-    "if(-not $path){exit 1};"
-    "$shell=New-Object -ComObject Shell.Application;"
-    "$folder=$shell.Namespace([System.IO.Path]::GetDirectoryName($path));"
-    "if($folder -eq $null){exit 1};"
-    "$item=$folder.ParseName([System.IO.Path]::GetFileName($path));"
-    "if($item -eq $null){exit 1};"
-    "foreach($verb in $item.Verbs()){"
-    "$name=($verb.Name -replace '[&\\s]','');"
-    "if($name -match 'unpin|取消固定|从任务栏'){continue};"
-    "if($name -match 'pintotaskbar|固定到任务栏'){$verb.DoIt();exit 0}};"
-    "exit 2"
-)
+ANIMATION_INTERVAL_MS = 100
+CHANGE_COMMIT_DELAY_MS = 140
+STARTUP_MAINTENANCE_DELAY_MS = 1800
 
 # ------------------------------------------------------------------ palette
 CREAM = "#FFF4DC"
@@ -413,6 +406,47 @@ def _mix(rgb, key, amount):
     return mixed
 
 
+def _set_window_app_properties(hwnd: int, launcher: Path, icon: Path) -> bool:
+    """Write the shell identity and relaunch metadata onto a top-level window."""
+    if not hwnd:
+        return False
+    store = ctypes.c_void_p()
+    iid_buffer = ctypes.create_string_buffer(
+        uuid.UUID("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99").bytes_le, 16)
+    if SHELL32.SHGetPropertyStoreForWindow(
+            wintypes.HWND(hwnd), ctypes.cast(iid_buffer, ctypes.c_void_p),
+            ctypes.byref(store)) != 0 or not store:
+        return False
+
+    vtable = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    set_value = IPropertyStore_SetValue(vtable[6])
+    commit = IPropertyStore_Commit(vtable[7])
+    release = IPropertyStore_Release(vtable[2])
+    fmtid = uuid.UUID("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3").bytes_le
+    values = (
+        (2, subprocess.list2cmdline([str(launcher)])),
+        (3, f"{icon},0"),
+        (4, "Crosshair-M4"),
+        (5, APP_USER_MODEL_ID),
+    )
+    buffers = []
+    try:
+        for pid, text in values:
+            key = PROPERTYKEY()
+            ctypes.memmove(key.fmtid, fmtid, len(fmtid))
+            key.pid = pid
+            buffer = ctypes.create_unicode_buffer(text)
+            buffers.append(buffer)
+            value = PROPVARIANT()
+            value.vt = 31
+            value.pwszVal = ctypes.cast(buffer, ctypes.c_void_p)
+            if set_value(store, ctypes.byref(key), ctypes.byref(value)) != 0:
+                return False
+        return commit(store) == 0
+    finally:
+        release(store)
+
+
 def _virtual_monitors() -> list[tuple[int, int, int, int, str]]:
     """Return monitor rectangles as (left, top, right, bottom, label)."""
     monitors: list[tuple[int, int, int, int, str]] = []
@@ -531,11 +565,6 @@ def _run_shortcut_tool(*args: str) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
-def _pinned_folder() -> Path:
-    return (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Internet Explorer"
-            / "Quick Launch" / "User Pinned" / "TaskBar")
-
-
 def _own_shortcut_links() -> list[Path]:
     desktop = _special_folder(CSIDL_DESKTOP)
     if desktop is None:
@@ -556,93 +585,6 @@ def _shortcut_info(link: Path) -> dict | None:
         lines.append("")
     return {"target": lines[0], "arguments": lines[1], "workdir": lines[2],
             "icon": lines[3], "app_id": lines[4]}
-
-
-def _notify_shell_change(path: Path) -> None:
-    """Ask the shell to re-read a shortcut so the taskbar picks up the new icon."""
-    try:
-        SHELL32.SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, str(path), None)
-        # The taskbar keeps its own copy of a pinned entry and only rebuilds it
-        # when the shell reports an association change.
-        SHELL32.SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None)
-    except (AttributeError, OSError):
-        pass
-
-
-def _repair_pinned_shortcuts(launcher: Path, arguments: str, working_dir: Path, icon: Path) -> bool:
-    """Point a pinned shortcut back at the launcher and give it our icon.
-
-    Pinning a running window makes Windows write a shortcut to the interpreter
-    (pythonw.exe) with no icon at all, which is why the pinned button then
-    shows the Python icon. Such a shortcut is repointed at Crosshair-M4.exe,
-    given crosshair.ico and tagged with our AppUserModelID; our own shortcuts
-    get the same tag so a pinned button and the running window stay one button.
-    Only files and the shell are touched, so this is safe on a worker thread.
-    """
-    if not SHORTCUT_TOOL.exists():
-        return False
-    changed = False
-    for link in _own_shortcut_links():
-        info = _shortcut_info(link) if link.exists() else None
-        if info is not None and info["app_id"] != APP_USER_MODEL_ID:
-            changed = _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID) is not None or changed
-
-    try:
-        links = sorted(_pinned_folder().glob("*.lnk"))
-    except OSError:
-        return changed
-    interpreters = {"pythonw.exe", "python.exe"}
-    for link in links:
-        info = _shortcut_info(link)
-        if info is None:
-            continue
-        if link.name.lower() == "crosshair-m4.lnk":
-            if info["app_id"] != APP_USER_MODEL_ID:
-                changed = _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID) is not None or changed
-            continue
-        if Path(info["target"]).name.lower() not in interpreters:
-            continue
-        if info["app_id"] not in ("", APP_USER_MODEL_ID):
-            continue
-        text = f'{info["arguments"]} {info["workdir"]} {info["icon"]}'.lower()
-        if "idlelib" in text or "idle" in link.name.lower():
-            continue
-        arguments_text = info["arguments"].strip().lower()
-        if arguments_text and "crosshair" not in arguments_text:
-            continue
-        if _run_shortcut_tool("retarget", str(link), str(launcher), arguments or "",
-                              str(working_dir), str(icon)) is None:
-            continue
-        _run_shortcut_tool("set", str(link), APP_USER_MODEL_ID)
-        _notify_shell_change(link)
-        changed = True
-    return changed
-
-
-def _watch_pinned_folder(on_change) -> None:
-    """Call on_change whenever the pinned taskbar folder is modified.
-
-    ReadDirectoryChangesW blocks in the kernel, so this costs nothing while
-    nothing happens and reacts as soon as Windows writes a new pinned entry.
-    """
-    folder = _pinned_folder()
-    handle = KERNEL32.CreateFileW(str(folder), FILE_LIST_DIRECTORY,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                  None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None)
-    if handle is None or handle == wintypes.HANDLE(-1).value:
-        return
-    buffer = ctypes.create_string_buffer(64 * 1024)
-    mask = (FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE
-            | FILE_NOTIFY_CHANGE_LAST_WRITE)
-    while True:
-        returned = wintypes.DWORD(0)
-        if not KERNEL32.ReadDirectoryChangesW(handle, buffer, len(buffer), False, mask,
-                                              ctypes.byref(returned), None, None):
-            return
-        try:
-            on_change()
-        except Exception:  # noqa: BLE001 - one bad link must not stop the watcher
-            continue
 
 
 # ------------------------------------------------------------------ geometry
@@ -1019,7 +961,6 @@ class NativeOverlay:
 
     def redraw(self):
         USER32.InvalidateRect(self.hwnd, None, True)
-        USER32.UpdateWindow(self.hwnd)
 
     def _paint(self, hdc: wintypes.HDC):
         background = GDI32.CreateSolidBrush(0x010101)
@@ -1068,6 +1009,37 @@ class NativeOverlay:
 
 def _png_chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def _dotted_background_png(width: int, height: int, background: str, dot: str) -> bytes:
+    """Build the cream dotted stage as one image instead of hundreds of Canvas items."""
+    background_rgba = bytes(_hex_to_rgb(background)) + b"\xff"
+    dot_rgba = bytes(_hex_to_rgb(dot)) + b"\xff"
+    pixels = bytearray(background_rgba * (width * height))
+    for row in range(int(height // 18) + 2):
+        for column in range(int(width // 18) + 2):
+            center_x = column * 18 + (9 if row % 2 else 0)
+            center_y = row * 18
+            for offset_y in range(-2, 3):
+                y = center_y + offset_y
+                if not 0 <= y < height:
+                    continue
+                for offset_x in range(-2, 3):
+                    if offset_x * offset_x + offset_y * offset_y > 4:
+                        continue
+                    x = center_x + offset_x
+                    if 0 <= x < width:
+                        index = (y * width + x) * 4
+                        pixels[index:index + 4] = dot_rgba
+    raw = bytearray()
+    stride = width * 4
+    for y in range(height):
+        raw.append(0)
+        raw.extend(pixels[y * stride:(y + 1) * stride])
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header)
+            + _png_chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+            + _png_chunk(b"IEND", b""))
 
 
 ICON_SIZES = (16, 32, 48, 64, 128, 256)
@@ -1209,6 +1181,7 @@ class PresetGrid(tk.Frame):
         self.columns = max(1, int(columns))
         self.on_pick = on_pick
         self.cards: dict[object, tuple[tk.Frame, tk.Label]] = {}
+        self._selected_key = None
 
     def clear(self):
         for child in self.winfo_children():
@@ -1217,31 +1190,43 @@ class PresetGrid(tk.Frame):
 
     def fill(self, items):
         self.clear()
-        for index, (key, title, shape) in enumerate(items):
-            row, column = divmod(index, self.columns)
-            card = tk.Frame(self, bg=CREAM, highlightbackground=INK, highlightthickness=2,
-                            bd=0, cursor="hand2")
-            card.grid(row=row, column=column, padx=5, pady=5, sticky="nsew")
-            thumb = tk.Canvas(card, width=112, height=74, bg=STAGE_DARK,
-                              highlightthickness=0, bd=0)
-            thumb.pack(fill="x")
-            thumb.bind("<Configure>",
-                       lambda _event, canvas=thumb, values=shape: self._draw_thumb(canvas, values))
-            self._draw_thumb(thumb, shape)
-            label = tk.Label(card, text=title, bg=CREAM, fg=INK, anchor="center",
-                             justify="center", wraplength=118,
-                             font=(FONT_CJK, 9, "bold"))
-            label.pack(fill="x", padx=2, pady=(4, 5))
-            for widget in (card, thumb, label):
-                widget.bind("<Button-1>", lambda _event, picked=key: self.on_pick(picked))
-            self.cards[key] = (card, label)
         for column in range(self.columns):
             self.columnconfigure(column, weight=1)
+        for index, item in enumerate(items):
+            self._add_card(index, item)
+
+    def _add_card(self, index, item):
+        key, title, shape = item
+        row, column = divmod(index, self.columns)
+        active = key == self._selected_key
+        card = tk.Frame(self, bg=CREAM,
+                        highlightbackground=PINK if active else INK,
+                        highlightthickness=3 if active else 2, bd=0, cursor="hand2")
+        card.grid(row=row, column=column, padx=5, pady=5, sticky="nsew")
+        thumb = tk.Canvas(card, width=112, height=74, bg=STAGE_DARK,
+                          highlightthickness=0, bd=0)
+        thumb.pack(fill="x")
+        thumb.bind("<Configure>",
+                   lambda _event, canvas=thumb, values=shape: self._draw_thumb(canvas, values))
+        self._draw_thumb(thumb, shape)
+        label = tk.Label(card, text=title, bg=CREAM, fg=PINK if active else INK,
+                         anchor="center", justify="center", wraplength=118,
+                         font=(FONT_CJK, 9, "bold"))
+        label.pack(fill="x", padx=2, pady=(4, 5))
+        for widget in (card, thumb, label):
+            widget.bind("<Button-1>", lambda _event, picked=key: self.on_pick(picked))
+        self.cards[key] = (card, label)
 
     def _draw_thumb(self, thumb, shape):
-        thumb.delete("all")
         width = thumb.winfo_width() or int(thumb.cget("width"))
         height = thumb.winfo_height() or int(thumb.cget("height"))
+        signature = (width, height, shape["style"], shape["color"], shape["length"],
+                     shape["gap"], shape["dot"], shape["thickness"], shape["outline"],
+                     shape["glow"], shape["opacity"])
+        if getattr(thumb, "_draw_signature", None) == signature:
+            return
+        thumb._draw_signature = signature
+        thumb.delete("all")
         grid_color = _rgb_to_hex(_mix(_hex_to_rgb(PURPLE), _hex_to_rgb(STAGE_DARK), 0.82))
         for x in range(0, width, 14):
             thumb.create_line(x, 0, x, height, fill=grid_color)
@@ -1253,6 +1238,7 @@ class PresetGrid(tk.Frame):
                      shape["glow"], shape["opacity"], width / 2, height / 2, 1.0)
 
     def set_selected(self, key):
+        self._selected_key = key
         for card_key, (card, label) in self.cards.items():
             active = card_key == key
             card.configure(highlightbackground=PINK if active else INK,
@@ -1265,7 +1251,7 @@ class App:
         self.root = tk.Tk()
         self.root.title("Crosshair-M4 // 奶油电玩实验室")
         self.root.configure(bg=CREAM_DEEP)
-        self._tray_icon_path = _ensure_icon(Path(__file__).with_name("crosshair.ico"))
+        self._tray_icon_path = _ensure_icon(RESOURCE_DIR / "crosshair.ico")
         try:
             self.root.iconbitmap(str(self._tray_icon_path))
         except tk.TclError:
@@ -1275,6 +1261,24 @@ class App:
         self._applying_shape = False
         self._ui_clock = 0.0
         self._preview_scale = 2.0
+        self._animation_job = None
+        self._change_job = None
+        self._ui_events = queue.SimpleQueue()
+        self._ui_jobs = 0
+        self._ui_poll_job = None
+        self._shortcut_work_lock = threading.Lock()
+        self._shutting_down = False
+        self._header_signature = None
+        self._stage_signature = None
+        self._header_dynamic_items = None
+        self._stage_dynamic_items = None
+        self._header_trail_palette = None
+        self._header_spark_palette = None
+        self._header_spark_levels = [-1] * 7
+        self._header_line_color = None
+        self._stage_glow_palette = None
+        self._stage_background_image = None
+        self._stage_background_item = None
         self._selected_preset = self.settings.get("preset")
         self._selected_custom = None
         self._stage_bg = _hex_to_rgb(STAGE_SCENE)
@@ -1282,13 +1286,16 @@ class App:
         self._build_ui()
         self._apply_visibility()
         self._setup_tray()
+        self._apply_taskbar_identity()
         self._write_python_path()
-        self._ensure_shortcuts()
-        self._start_shortcut_watcher()
+        self.root.after(250, self._apply_taskbar_identity)
         self.root.after(300, lambda: _apply_window_icons(self.root, self._tray_icon_path))
         self.root.after(300, self._keep_settings_window_normal)
         self.root.after(500, self._keep_overlay_topmost)
-        self.root.after(60, self._animate_ui)
+        self.root.after(STARTUP_MAINTENANCE_DELAY_MS, self._maintain_shortcuts)
+        self.root.bind("<Map>", self._on_window_mapped, add="+")
+        self.root.bind("<Unmap>", self._on_window_unmapped, add="+")
+        self.root.after(150, self._schedule_animation)
 
     # ------------------------------------------------------------- settings
     def _load_settings(self) -> dict:
@@ -1355,7 +1362,7 @@ class App:
         shape["color"] = self.color_var.get()
         return shape
 
-    def _changed(self):
+    def _changed(self, deferred=False):
         """Persist widget values; a real difference turns the shape into a custom one."""
         if self._applying_shape:
             return
@@ -1370,11 +1377,37 @@ class App:
             self.custom_grid.set_selected(None)
             self._update_custom_buttons()
         self.overlay.redraw()
+        if deferred:
+            self._schedule_change_commit()
+        else:
+            self._commit_changes()
+
+    def _scale_changed(self, key: str):
+        self._changed(deferred=True)
+
+    def _schedule_change_commit(self):
+        if self._change_job is not None:
+            try:
+                self.root.after_cancel(self._change_job)
+            except tk.TclError:
+                pass
+        self._change_job = self.root.after(CHANGE_COMMIT_DELAY_MS, self._commit_changes)
+
+    def _commit_changes(self):
+        self._change_job = None
         self._refresh_preview()
         self._save_settings()
 
-    def _scale_changed(self, key: str):
-        self._changed()
+    def _flush_changes(self):
+        if self._change_job is None:
+            return
+        try:
+            self.root.after_cancel(self._change_job)
+        except tk.TclError:
+            pass
+        self._change_job = None
+        self._refresh_preview()
+        self._save_settings()
 
     def _set_color(self, value: str):
         self.color_var.set(value)
@@ -1647,10 +1680,21 @@ class App:
         self.root.lift()
         self.root.focus_force()
         self._keep_settings_window_normal()
+        self._schedule_animation()
 
     def hide_to_tray(self):
+        self._flush_changes()
         self._save_settings()
+        self._cancel_animation()
         self.root.withdraw()
+
+    def _on_window_mapped(self, event):
+        if event.widget is self.root:
+            self._schedule_animation()
+
+    def _on_window_unmapped(self, event):
+        if event.widget is self.root:
+            self._cancel_animation()
 
     def _remove_tray(self):
         if hasattr(self, "_tray_data"):
@@ -1659,87 +1703,87 @@ class App:
             USER32.DestroyIcon(self._tray_hicon)
             self._tray_hicon = None
 
-    def _ensure_shortcuts(self):
-        """Create the desktop and Start menu shortcuts, then try to pin to the taskbar."""
-        helper = Path(__file__).with_name("create_shortcuts.vbs")
-        if not helper.exists():
-            self._status("缺少 create_shortcuts.vbs，无法创建快捷方式")
-            return False
-        target, arguments, working_dir = self._launcher_target()
+    def _apply_taskbar_identity(self):
         try:
-            subprocess.run(
-                ["wscript.exe", str(helper), str(target), arguments or "-",
-                 str(working_dir), str(self._tray_icon_path)],
-                creationflags=0x08000000,
-                capture_output=True,
-                timeout=20,
-            )
-        except (OSError, subprocess.SubprocessError):
-            self._status("创建快捷方式失败")
-            return False
-        links = self._shortcut_links()
-        if not any(link.exists() for link in links):
-            self._status("快捷方式未生成，请确认 pythonw.exe 路径可用")
-            return False
-        self._status("已创建桌面与开始菜单快捷方式，正在尝试固定到任务栏…")
-        self.root.after(600, self._pin_links)
-        return True
+            launcher, _arguments, _working_dir = self._launcher_target()
+            icon = launcher if getattr(sys, "frozen", False) else self._tray_icon_path
+            _set_window_app_properties(self.root.winfo_id(), launcher, icon)
+            frame = _frame_hwnd(self.root)
+            if frame != self.root.winfo_id():
+                _set_window_app_properties(frame, launcher, icon)
+        except (OSError, tk.TclError, ValueError):
+            pass
 
-    def _pin_links(self):
-        for link in self._shortcut_links():
-            if self._pin_to_taskbar(link):
-                self._status("已创建快捷方式并固定到任务栏")
-                return
-        self._status("已创建桌面与开始菜单快捷方式；自动固定未成功，"
-                     "请在开始菜单右键 Crosshair-M4 → 固定到任务栏")
+    def _maintain_shortcuts(self):
+        """Create missing or stale shortcuts without touching taskbar pins."""
+        self._start_shortcut_worker()
+
+    def _start_shortcut_worker(self):
+        if self._ui_jobs:
+            return
+        self._ui_jobs += 1
+        self._schedule_worker_poll()
+
+        def worker():
+            message = None
+            try:
+                with self._shortcut_work_lock:
+                    message = self._shortcut_worker_job()
+            except Exception:
+                message = "快捷方式维护失败，请稍后重试"
+            finally:
+                self._ui_events.put(("shortcut_done", message))
+
+        threading.Thread(target=worker, name="crosshair-shortcuts-setup", daemon=True).start()
+
+    def _shortcut_worker_job(self) -> str | None:
+        if not SHORTCUT_TOOL.exists():
+            raise OSError("shortcut helper is missing")
+        target, arguments, working_dir = self._launcher_target()
+        icon = target if getattr(sys, "frozen", False) else self._tray_icon_path
+        links = self._shortcut_links()
+        updated = False
+        for link in links:
+            info = _shortcut_info(link) if link.exists() else None
+            current = (
+                info is not None
+                and Path(info["target"]).resolve() == target.resolve()
+                and info["arguments"] == arguments
+                and Path(info["workdir"]).resolve() == working_dir.resolve()
+                and Path(info["icon"]).resolve() == icon.resolve()
+                and info["app_id"] == APP_USER_MODEL_ID
+            )
+            if not current:
+                link.parent.mkdir(parents=True, exist_ok=True)
+                if _run_shortcut_tool(
+                        "write", str(link), str(target), arguments, str(working_dir),
+                        str(icon), "Crosshair-M4", APP_USER_MODEL_ID) is None:
+                    raise OSError("unable to write shortcut")
+                updated = True
+        if updated:
+            return "快捷方式已更新"
+        return None
+
+    def _schedule_worker_poll(self):
+        if self._ui_poll_job is None and self._ui_jobs:
+            self._ui_poll_job = self.root.after(100, self._poll_worker_events)
+
+    def _poll_worker_events(self):
+        self._ui_poll_job = None
+        while True:
+            try:
+                kind, payload = self._ui_events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "shortcut_done":
+                self._ui_jobs = max(0, self._ui_jobs - 1)
+                if payload:
+                    self._status(payload)
+        self._schedule_worker_poll()
 
     @staticmethod
     def _shortcut_links() -> list[Path]:
         return _own_shortcut_links()
-
-    def _start_shortcut_watcher(self) -> None:
-        """Repair pinned shortcuts on a worker thread, now and whenever they change.
-
-        Pinning a window writes a new shortcut into the pinned folder, so the
-        repair has to react to the folder instead of waiting for the next
-        launch. Keeping it off the UI thread also means the settings window
-        never waits for the helper process.
-        """
-        launcher, arguments, working_dir = self._launcher_target()
-        icon = self._tray_icon_path
-        lock = threading.Lock()
-
-        def repair() -> None:
-            with lock:
-                _repair_pinned_shortcuts(launcher, arguments, working_dir, icon)
-
-        def worker() -> None:
-            try:
-                repair()
-            except Exception:  # noqa: BLE001 - the watcher must survive a bad link
-                pass
-            _watch_pinned_folder(repair)
-
-        threading.Thread(target=worker, name="crosshair-shortcuts", daemon=True).start()
-
-    @staticmethod
-    def _pin_to_taskbar(link: Path) -> bool:
-        if not link.exists():
-            return False
-        environment = dict(os.environ)
-        environment["CROSSHAIR_LNK"] = str(link)
-        try:
-            result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PIN_SCRIPT],
-                env=environment,
-                capture_output=True,
-                text=True,
-                timeout=25,
-                creationflags=0x08000000,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return result.returncode == 0
 
     @staticmethod
     def _pythonw_path() -> Path:
@@ -1751,20 +1795,23 @@ class App:
 
     @staticmethod
     def _launch_script() -> Path:
-        launcher = Path(__file__).with_name("crosshair.pyw")
-        return launcher if launcher.exists() else Path(__file__)
+        launcher = APP_DIR / "crosshair.pyw"
+        return launcher if launcher.exists() else APP_DIR / "crosshair.py"
 
     def _launcher_target(self) -> tuple[Path, str, Path]:
         """Return (target, arguments, working directory) used by the shortcuts."""
-        base = Path(__file__).resolve().parent
-        launcher = base / "Crosshair-M4.exe"
+        if getattr(sys, "frozen", False):
+            return Path(sys.executable).resolve(), "", APP_DIR
+        launcher = APP_DIR / "Crosshair-M4.exe"
         if launcher.exists():
-            return launcher, "", base
-        return self._pythonw_path(), '"' + str(self._launch_script()) + '"', base
+            return launcher, "", APP_DIR
+        return self._pythonw_path(), '"' + str(self._launch_script()) + '"', APP_DIR
 
     def _write_python_path(self):
         """Record the interpreter so the launcher works even without PATH."""
-        record = Path(__file__).with_name("pythonw.path")
+        if getattr(sys, "frozen", False):
+            return
+        record = APP_DIR / "pythonw.path"
         value = str(self._pythonw_path())
         try:
             if record.exists() and record.read_text(encoding="utf-8").strip() == value:
@@ -1775,6 +1822,17 @@ class App:
 
 
     def _exit_app(self):
+        if self._shutting_down:
+            return
+        self._flush_changes()
+        self._shutting_down = True
+        self._cancel_animation()
+        if self._ui_poll_job is not None:
+            try:
+                self.root.after_cancel(self._ui_poll_job)
+            except tk.TclError:
+                pass
+            self._ui_poll_job = None
         self._save_settings()
         self._remove_tray()
         self.overlay.destroy()
@@ -1785,27 +1843,16 @@ class App:
 
     # ----------------------------------------------------------------- UI
     def _place_default_window(self, attempt: int = 0) -> None:
-        """Give the settings window a 16:9 frame centred in the desktop work area.
-
-        Tk reports the client area only, and Windows moves a freshly created
-        window on its own, so the frame is measured after the window is mapped
-        and the geometry is corrected from the real on-screen rectangle.
-        """
+        """Centre the real Windows frame, including its invisible borders."""
         root = self.root
+        if not root.winfo_ismapped():
+            if attempt < 2:
+                root.after(50, lambda: self._place_default_window(attempt + 1))
+            return
         try:
-            root.update_idletasks()
-            bounds = _visible_bounds(_frame_hwnd(root))
-            parsed = _parse_geometry(root.geometry())
+            frame = _frame_hwnd(root)
         except tk.TclError:
             return
-        if bounds is None or parsed is None:
-            return
-
-        client_width, client_height, pos_x, pos_y = parsed
-        frame_width = bounds[2] - bounds[0]
-        frame_height = bounds[3] - bounds[1]
-        border_width = frame_width - client_width
-        border_height = frame_height - client_height
 
         work_left, work_top, work_right, work_bottom = _work_area()
         work_width = work_right - work_left
@@ -1816,23 +1863,27 @@ class App:
                            int(max_frame_height * WINDOW_ASPECT[0] / WINDOW_ASPECT[1]))
         target_width = max(target_width, min(WINDOW_MIN_WIDTH, max_frame_width))
         target_height = int(round(target_width * WINDOW_ASPECT[1] / WINDOW_ASPECT[0]))
-        new_client_width = max(1, target_width - border_width)
-        new_client_height = max(1, target_height - border_height)
 
         target_left = work_left + (work_width - target_width) // 2
         target_top = work_top + (work_height - target_height) // 2
-        new_x = pos_x + (target_left - bounds[0])
-        new_y = pos_y + (target_top - bounds[1])
-
-        changed = (new_client_width, new_client_height, new_x, new_y) != parsed
-        if not changed and attempt >= 1:
-            return
-        if changed:
-            root.minsize(min(960, new_client_width), min(540, new_client_height))
-            root.geometry(f"{new_client_width}x{new_client_height}{new_x:+d}{new_y:+d}")
-        # Bounded: a couple of verification passes, then the user owns the window.
-        if attempt < 3:
-            root.after(200, lambda: self._place_default_window(attempt + 1))
+        root.minsize(min(960, max(320, target_width - 16)),
+                     min(540, max(180, target_height - 40)))
+        if attempt == 0:
+            USER32.SetWindowPos(frame, None, target_left, target_top, target_width, target_height,
+                                SWP_NOZORDER | SWP_NOACTIVATE)
+        else:
+            visible = _visible_bounds(frame)
+            outer = wintypes.RECT()
+            if visible is not None and USER32.GetWindowRect(frame, ctypes.byref(outer)):
+                delta_x = (work_left + work_right - visible[0] - visible[2]) // 2
+                delta_y = (work_top + work_bottom - visible[1] - visible[3]) // 2
+                if delta_x or delta_y:
+                    USER32.SetWindowPos(
+                        frame, None, outer.left + delta_x, outer.top + delta_y,
+                        outer.right - outer.left, outer.bottom - outer.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE)
+        if attempt < 2:
+            root.after(180, lambda: self._place_default_window(attempt + 1))
 
     def _build_ui(self):
         root = self.root
@@ -1901,8 +1952,6 @@ class App:
         footer.pack(fill="x", pady=(16, 0))
         comic_button(footer, "恢复默认", self._reset, bg=CREAM).pack(side="left")
         comic_button(footer, "隐藏到托盘", self.hide_to_tray, bg=CREAM).pack(side="left", padx=8)
-        comic_button(footer, "快捷方式 / 固定到任务栏", self._ensure_shortcuts,
-                     bg=CYAN).pack(side="left", padx=8)
         comic_button(footer, "退出程序", self._exit_app, bg=PINK, fg=WHITE).pack(side="left")
         self.status_label = tk.Label(footer, text="就绪", bg=CREAM_DEEP, fg=INK,
                                      font=(FONT_CJK, 9, "bold"), anchor="e")
@@ -2088,7 +2137,7 @@ class App:
     def _set_preview_bg(self, mode: str):
         self.settings["preview_bg"] = mode
         self._update_mode_buttons()
-        self._draw_stage_static()
+        self._draw_stage_static(force=True)
         self._save_settings()
 
     def _update_mode_buttons(self):
@@ -2099,9 +2148,26 @@ class App:
     # ------------------------------------------------------------- drawing
     def _draw_header_static(self):
         canvas = self.header_canvas
-        canvas.delete("stat")
         width = max(320, canvas.winfo_width())
         height = max(110, canvas.winfo_height())
+        signature = (width, height)
+        if signature == self._header_signature:
+            return
+        self._header_signature = signature
+        canvas.delete("stat")
+        background = _hex_to_rgb(HEADER_BG)
+        if self._header_trail_palette is None:
+            self._header_trail_palette = [
+                (_rgb_to_hex(_mix(_hex_to_rgb(color), background, 0.74)),
+                 _rgb_to_hex(_mix(_hex_to_rgb(color), background, 0.5)))
+                for color in (PINK, CYAN, YELLOW)
+            ]
+            self._header_spark_palette = [
+                _rgb_to_hex(_mix((255, 255, 255), background, 0.25 + 0.5 * (1 - index / 8)))
+                for index in range(9)
+            ]
+            self._header_line_color = _rgb_to_hex(
+                _mix(_hex_to_rgb(PURPLE), background, 0.5))
         for row in range(5):
             for column in range(16):
                 x = width - 18 - column * 14 - (row % 2) * 7
@@ -2122,57 +2188,104 @@ class App:
                            anchor="w", font=(FONT_CJK, 9), fill=CREAM_DEEP, tags="stat")
         canvas.create_rectangle(width - 150, 82, width - 22, 110, fill=YELLOW,
                                 outline=INK, width=2, tags="stat")
-        canvas.create_text(width - 86, 96, text="LIVE // 60", font=(FONT_DISPLAY, 12),
+        canvas.create_text(width - 86, 96, text="LIVE // 10", font=(FONT_DISPLAY, 12),
                            fill=INK, tags="stat")
         canvas.tag_raise("stat")
 
+    def _ensure_header_dynamic_items(self):
+        if self._header_dynamic_items is not None:
+            return self._header_dynamic_items
+        canvas = self.header_canvas
+        trails = []
+        for shade, core in self._header_trail_palette:
+            trails.append((
+                canvas.create_polygon(0, 0, 0, 0, 0, 0, 0, 0,
+                                      fill=shade, outline="", tags="dyn"),
+                canvas.create_polygon(0, 0, 0, 0, 0, 0, 0, 0,
+                                      fill=core, outline="", tags="dyn"),
+            ))
+        sparks = [
+            canvas.create_text(0, 0, text="✦", font=(FONT_CJK, 12),
+                               fill=self._header_spark_palette[0], tags="dyn")
+            for _ in range(7)
+        ]
+        baseline = canvas.create_line(0, 0, 0, 0, fill=self._header_line_color,
+                                      width=2, tags="dyn")
+        runner = canvas.create_line(0, 0, 0, 0, fill=CYAN, width=3, tags="dyn")
+        self._header_dynamic_items = (trails, sparks, baseline, runner)
+        canvas.tag_lower("dyn")
+        return self._header_dynamic_items
+
     def _draw_header_dynamic(self):
         canvas = self.header_canvas
-        canvas.delete("dyn")
         width = max(320, canvas.winfo_width())
         height = max(110, canvas.winfo_height())
-        background = _hex_to_rgb(HEADER_BG)
+        trails, sparks, baseline, runner = self._ensure_header_dynamic_items()
         clock = self._ui_clock
-        for color, speed, offset in ((PINK, 1.0, 0.0), (CYAN, 0.7, 2.1), (YELLOW, 1.3, 4.2)):
+        for items, speed, offset in zip(trails, (1.0, 0.7, 1.3), (0.0, 2.1, 4.2)):
             x = ((clock * speed * 70 + offset * 150) % (width + 260)) - 130
-            shade = _rgb_to_hex(_mix(_hex_to_rgb(color), background, 0.74))
-            core = _rgb_to_hex(_mix(_hex_to_rgb(color), background, 0.5))
-            canvas.create_polygon(x, 0, x + 46, 0, x + 46 - 70, height, x - 70, height,
-                                  fill=shade, outline="", tags="dyn")
-            canvas.create_polygon(x + 17, 0, x + 26, 0, x + 26 - 70, height, x + 17 - 70, height,
-                                  fill=core, outline="", tags="dyn")
-        for index in range(7):
+            canvas.coords(items[0], x, 0, x + 46, 0, x + 46 - 70, height, x - 70, height)
+            canvas.coords(items[1], x + 17, 0, x + 26, 0,
+                          x + 26 - 70, height, x + 17 - 70, height)
+        for index, item in enumerate(sparks):
             x = (index * 97 + 40) % max(1, width - 40) + 20
             y = 16 + (index * 53) % max(1, height - 40)
             level = 0.5 + 0.5 * math.sin(clock * 2 + index * 1.7)
-            size = int(6 + 10 * level)
-            shade = _rgb_to_hex(_mix((255, 255, 255), background, 0.25 + 0.5 * (1 - level)))
-            canvas.create_text(x, y, text="✦", font=(FONT_CJK, size), fill=shade, tags="dyn")
-        canvas.create_line(26, 114, width - 26, 114,
-                           fill=_rgb_to_hex(_mix(_hex_to_rgb(PURPLE), background, 0.5)),
-                           width=2, tags="dyn")
-        runner = 26 + ((clock * 90) % max(1, width - 90))
-        canvas.create_line(runner, 114, runner + 40, 114, fill=CYAN, width=3, tags="dyn")
-        canvas.tag_raise("stat")
+            palette_index = min(8, max(0, int(level * 8)))
+            canvas.coords(item, x, y)
+            if self._header_spark_levels[index] != palette_index:
+                self._header_spark_levels[index] = palette_index
+                canvas.itemconfigure(item, fill=self._header_spark_palette[palette_index])
+        canvas.coords(baseline, 26, 114, width - 26, 114)
+        runner_position = 26 + ((clock * 90) % max(1, width - 90))
+        canvas.coords(runner, runner_position, 114, runner_position + 40, 114)
 
-    def _draw_stage_static(self):
+    def _draw_stage_static(self, force=False):
         canvas = self.stage_canvas
-        canvas.delete("stat")
-        width = max(220, canvas.winfo_width())
-        height = max(160, canvas.winfo_height())
+        width = canvas.winfo_width()
+        height = canvas.winfo_height()
+        if width <= 1:
+            width = int(canvas.cget("width"))
+        if height <= 1:
+            height = int(canvas.cget("height"))
+        width = max(220, width)
+        height = max(160, height)
         mode = self.settings.get("preview_bg", "scene")
+        signature = (width, height, mode)
+        if not force and signature == self._stage_signature:
+            return
+        self._stage_signature = signature
+        canvas.delete("stat")
         background = {"scene": STAGE_SCENE, "dark": STAGE_DARK, "cream": CREAM}.get(mode, STAGE_SCENE)
         canvas.configure(bg=background)
         self._stage_bg = _hex_to_rgb(background)
+        strength = 0.55 if mode == "cream" else 0.34
+        self._stage_glow_palette = []
+        for color in (PINK, CYAN, PURPLE):
+            base = _hex_to_rgb(color)
+            self._stage_glow_palette.append([
+                _rgb_to_hex(_mix(base, self._stage_bg,
+                                 1.0 - strength * (0.2 + layer * 0.17)))
+                for layer in range(5)
+            ])
+        if self._stage_dynamic_items is not None:
+            for items, palette in zip(self._stage_dynamic_items, self._stage_glow_palette):
+                for item, shade in zip(items, palette):
+                    canvas.itemconfigure(item, fill=shade)
         if mode == "cream":
-            for row in range(int(height // 18) + 2):
-                for column in range(int(width // 18) + 2):
-                    x = column * 18 + (9 if row % 2 else 0)
-                    y = row * 18
-                    canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill=CREAM_DEEP,
-                                       outline="", tags="stat")
+            png = _dotted_background_png(width, height, CREAM, CREAM_DEEP)
+            self._stage_background_image = tk.PhotoImage(
+                master=canvas, data=base64.b64encode(png), format="png")
+            self._stage_background_item = canvas.create_image(
+                0, 0, image=self._stage_background_image, anchor="nw", tags="stat")
+            if self._stage_dynamic_items is None:
+                canvas.tag_lower(self._stage_background_item)
+            else:
+                canvas.tag_lower(self._stage_background_item, "dyn")
             text_color = INK
         else:
+            self._stage_background_image = None
+            self._stage_background_item = None
             grid = _rgb_to_hex(_mix(_hex_to_rgb(PURPLE), self._stage_bg, 0.8))
             for x in range(0, width, 28):
                 canvas.create_line(x, 0, x, height, fill=grid, tags="stat")
@@ -2198,28 +2311,39 @@ class App:
         canvas.tag_raise("stat")
         self._refresh_preview()
 
+    def _ensure_stage_dynamic_items(self):
+        if self._stage_dynamic_items is not None:
+            return self._stage_dynamic_items
+        canvas = self.stage_canvas
+        self._stage_dynamic_items = [
+            [
+                canvas.create_oval(0, 0, 0, 0, fill=shade, outline="", tags="dyn")
+                for shade in palette
+            ]
+            for palette in self._stage_glow_palette
+        ]
+        canvas.tag_lower("dyn")
+        if self._stage_background_item is not None:
+            canvas.tag_lower(self._stage_background_item, "dyn")
+        return self._stage_dynamic_items
+
     def _draw_stage_dynamic(self):
         canvas = self.stage_canvas
-        canvas.delete("dyn")
+        if self._stage_glow_palette is None:
+            return
         width = max(220, canvas.winfo_width())
         height = max(160, canvas.winfo_height())
-        mode = self.settings.get("preview_bg", "scene")
-        strength = 0.55 if mode == "cream" else 0.34
         scale = width / 428.0
         clock = self._ui_clock
-        for color, speed_x, speed_y, phase in ((PINK, 0.9, 1.3, 0.0), (CYAN, 1.1, 0.8, 2.0),
-                                               (PURPLE, 0.6, 1.7, 4.0)):
+        items = self._ensure_stage_dynamic_items()
+        for layer_items, speed_x, speed_y, phase in zip(
+                items, (0.9, 1.1, 0.6), (1.3, 0.8, 1.7), (0.0, 2.0, 4.0)):
             cx = width * (0.5 + 0.34 * math.sin(clock * speed_x + phase))
             cy = height * (0.5 + 0.30 * math.cos(clock * speed_y + phase * 1.7))
-            base = _hex_to_rgb(color)
-            for layer in range(5):
+            for layer, item in enumerate(layer_items):
                 radius = (96 - layer * 16) * scale
-                amount = 1.0 - strength * (0.2 + layer * 0.17)
-                shade = _rgb_to_hex(_mix(base, self._stage_bg, amount))
-                canvas.create_oval(cx - radius, cy - radius * 0.8, cx + radius, cy + radius * 0.8,
-                                   fill=shade, outline="", tags="dyn")
-        canvas.tag_raise("stat")
-        canvas.tag_raise("crosshair")
+                canvas.coords(item, cx - radius, cy - radius * 0.8,
+                              cx + radius, cy + radius * 0.8)
 
     def _refresh_preview(self):
         if not hasattr(self, "stage_canvas"):
@@ -2243,14 +2367,41 @@ class App:
                      width / 2, height / 2, self._preview_scale)
         canvas.tag_raise("crosshair")
 
+    def _schedule_animation(self):
+        if self._shutting_down or self._animation_job is not None:
+            return
+        try:
+            if not self.root.winfo_ismapped() or self.root.state() == "iconic":
+                return
+        except tk.TclError:
+            return
+        self._animation_job = self.root.after(ANIMATION_INTERVAL_MS, self._animate_ui)
+
+    def _cancel_animation(self):
+        if self._animation_job is None:
+            return
+        try:
+            self.root.after_cancel(self._animation_job)
+        except tk.TclError:
+            pass
+        self._animation_job = None
+
     def _animate_ui(self):
-        self._ui_clock += 0.06
+        self._animation_job = None
+        if self._shutting_down:
+            return
+        try:
+            if not self.root.winfo_ismapped() or self.root.state() == "iconic":
+                return
+        except tk.TclError:
+            return
+        self._ui_clock += ANIMATION_INTERVAL_MS / 1000.0
         try:
             self._draw_header_dynamic()
             self._draw_stage_dynamic()
         except tk.TclError:
             return
-        self.root.after(60, self._animate_ui)
+        self._animation_job = self.root.after(ANIMATION_INTERVAL_MS, self._animate_ui)
 
     def run(self):
         self.root.mainloop()

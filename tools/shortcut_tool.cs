@@ -9,6 +9,9 @@ using System.Text;
 //   shortcut_tool set <link> <aumid>                writes the AppUserModelID
 //   shortcut_tool info <link>                       prints target, args, workdir,
 //                                                   icon and AppUserModelID, one per line
+//   shortcut_tool write <link> <target> <args> <workdir> <icon> <name> <aumid>
+//                                                   creates a shortcut with full
+//                                                   AppUserModel relaunch metadata
 //   shortcut_tool retarget <link> <target> <args> <workdir> <icon>
 //                                                   rewrites target/args/workdir/icon
 //
@@ -24,8 +27,11 @@ internal static class ShortcutTool
     private static readonly Guid IID_IPersistFile = new Guid("0000010b-0000-0000-C000-000000000046");
     private static readonly Guid IID_IShellLinkW = new Guid("000214f9-0000-0000-c000-000000000046");
     private static readonly Guid CLSID_ShellLink = new Guid("00021401-0000-0000-C000-000000000046");
-    private static readonly Guid AUMID_FMTID = new Guid("9f4c7705-79d6-4fce-9dc0-70efdb077e22");
+    private static readonly Guid AUMID_FMTID = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
 
+    private const uint RELAUNCH_COMMAND_PID = 2;
+    private const uint RELAUNCH_ICON_PID = 3;
+    private const uint RELAUNCH_DISPLAY_NAME_PID = 4;
     private const uint AUMID_PID = 5;
     private const ushort VT_LPWSTR = 31;
     private const uint STGM_READ = 0x00000000;
@@ -165,8 +171,30 @@ internal static class ShortcutTool
             if (command == "set" && args.Length >= 3)
             {
                 persist.Load(linkPath, STGM_READWRITE);
-                WriteAppId(store, args[2]);
+                WriteString(store, AUMID_PID, args[2]);
                 persist.Save(null, true);
+                return 0;
+            }
+
+            if (command == "write" && args.Length >= 8)
+            {
+                IntPtr linkPointer;
+                Guid linkId = IID_IShellLinkW;
+                if (Marshal.QueryInterface(instance, ref linkId, out linkPointer) != 0)
+                {
+                    return 6;
+                }
+                IShellLinkW link = (IShellLinkW)Marshal.GetObjectForIUnknown(linkPointer);
+                link.SetPath(args[2]);
+                link.SetArguments(args[3]);
+                link.SetWorkingDirectory(args[4]);
+                link.SetIconLocation(args[5], 0);
+                link.SetDescription(args[6]);
+                WriteString(store, RELAUNCH_COMMAND_PID, Quote(args[2]));
+                WriteString(store, RELAUNCH_ICON_PID, args[5] + ",0");
+                WriteString(store, RELAUNCH_DISPLAY_NAME_PID, args[6]);
+                WriteString(store, AUMID_PID, args[7]);
+                persist.Save(linkPath, true);
                 return 0;
             }
 
@@ -245,14 +273,14 @@ internal static class ShortcutTool
         }
     }
 
-    private static void WriteAppId(IPropertyStore store, string appId)
+    private static void WriteString(IPropertyStore store, uint pid, string text)
     {
         PROPERTYKEY key = new PROPERTYKEY();
         key.fmtid = AUMID_FMTID;
-        key.pid = AUMID_PID;
+        key.pid = pid;
         PROPVARIANT value = new PROPVARIANT();
         value.vt = VT_LPWSTR;
-        value.pwszVal = Marshal.StringToCoTaskMemUni(appId);
+        value.pwszVal = Marshal.StringToCoTaskMemUni(text);
         try
         {
             store.SetValue(ref key, ref value);
@@ -262,5 +290,10 @@ internal static class ShortcutTool
         {
             CoTaskMemFree(value.pwszVal);
         }
+    }
+
+    private static string Quote(string value)
+    {
+        return value.IndexOf(' ') >= 0 ? "\"" + value + "\"" : value;
     }
 }
